@@ -144,6 +144,10 @@ def test_cross_owner_delegation_visible_to_both_owners_only(tmp_path: Path):
     assert progress_of(carol) == {f"{chat.id}/{a.id}"}
     msg_events = [net.event_view(e.type, e.data, carol) for e in evs if e.type == "message.added"]
     assert any(m and m["message"]["steps"] for m in msg_events)
+    # 带原始工具参数的运行事件（tool.call、runtime.invoke）仍只给 Agent 的所有者：放开的只有压过的 run.progress
+    raw = [e for e in evs if e.type in ("tool.call", "runtime.invoke") and e.data.get("context_id") == f"{chat.id}/{a.id}"]
+    assert raw and all(net.event_visible(e.type, e.data, alice) for e in raw)
+    assert not any(net.event_visible(e.type, e.data, u) for e in raw for u in (bob, carol))
 
 
 def test_seat_failure_only_shown_to_agent_owner(tmp_path: Path):
@@ -479,3 +483,34 @@ def test_device_agent_process_stays_with_owner_in_shared_project(tmp_path: Path)
     assert net.event_view("run.progress", ev, alice) is not None
     a.device_runtime = None                                               # 云侧 Agent：过程照常全群可见
     assert view(bob)["steps"] == msg.steps and net.event_view("run.progress", ev, bob) is not None
+
+
+def test_held_reply_process_and_remote_agents(tmp_path: Path):
+    """所有者确认后才发出的回复：确认卡上只有正文，过程仍只给所有者。外部平台 Agent 在共享项目里过程只给所有者，
+    公共的外部平台 Agent 照常全群可见。"""
+    from matrix.engine import seat_id
+    from matrix.models import Message
+
+    net = Network(ScriptedRuntime(lambda call: "好的"), tmp_path, seed=False)
+    alice, bob = users(net, "alice@x.io", "bob@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    g, chat = joint(net, alice, "bob@x.io", bob, [a.id])
+    steps = [{"kind": "text", "text": "笔记里底价 10 万", "ts": 1.0}]
+    held = Message(id="msg-held", role="agent", agent_id=a.id, text="建议报 12 万", steps=steps,
+                   wake=["读取笔记 notes/客户A.md"], private_to=[alice], process_private=True)
+    plain = Message(id="msg-plain", role="agent", agent_id=a.id, text="好的", steps=steps, private_to=[alice])
+    chat.messages = [*chat.messages, held, plain]
+    view = lambda u, mid: next(m for m in net.conversation_detail(chat.id, u)["messages"] if m["id"] == mid)  # noqa: E731
+    assert view(bob, "msg-held")["text"] == "建议报 12 万"
+    assert view(bob, "msg-held")["steps"] == [] and view(bob, "msg-held")["wake"] == []
+    assert view(alice, "msg-held")["steps"] == steps and "process_private" not in view(alice, "msg-held")
+    assert view(bob, "msg-plain")["steps"] == steps
+
+    ev = {"context": "seat", "context_id": seat_id(chat.id, a.id), "agent_id": a.id, "conversation_id": chat.id,
+          "step": steps[0]}
+    a.remote = {"platform": "corp"}                                   # 外部平台 Agent
+    assert view(bob, "msg-plain")["steps"] == [] and net.event_view("run.progress", ev, bob) is None
+    assert view(alice, "msg-plain")["steps"] == steps
+    a.public_status = "approved"                                      # 公共的外部平台 Agent：全群可见
+    assert a.is_public
+    assert view(bob, "msg-plain")["steps"] == steps and net.event_view("run.progress", ev, bob) is not None

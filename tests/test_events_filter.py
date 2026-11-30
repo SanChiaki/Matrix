@@ -105,10 +105,12 @@ def test_until_idle_when_already_busy_at_connect(tmp_path: Path):
     net, alice, bob, a, b, g, chat = _net(tmp_path)
     c = client(net, "bob@x.io")
     chat.status = "thinking"
-    net.bus.emit("conversation.updated", conversation=chat.to_dict(full=False))  # since 之前就在忙
+    ev = net.bus.emit("conversation.updated", conversation=chat.to_dict(full=False))  # since 之前就在忙
+    net._status_log[chat.id] = [(ev.seq, "thinking")]
     seq = net.bus.last_seq
     chat.status = "idle"
-    net.bus.emit("conversation.updated", conversation=chat.to_dict(full=False))  # 连上之前就做完了：补推这条就关流
+    ev = net.bus.emit("conversation.updated", conversation=chat.to_dict(full=False))  # 连上之前就做完了：补推这条就关流
+    net._status_log[chat.id].append((ev.seq, "idle"))
     evs = _events(c, conversation=chat.id, since=seq, until="idle")
     assert len(evs) == 1 and evs[0]["type"] == "conversation.updated"  # 推完这一条就关流
 
@@ -117,3 +119,15 @@ def test_conversation_filter_limit(tmp_path: Path):
     net, alice, bob, a, b, g, chat = _net(tmp_path)
     c = client(net, "bob@x.io")
     assert c.get("/api/events", params={"conversation": [chat.id] * 21}).status_code == 422
+
+
+def test_status_at(tmp_path: Path):
+    """since 那一刻的状态：之前最后一次变化；记下的都在之后时按第一次变化反推；没变过就是现在的。"""
+    net, alice, bob, a, b, g, chat = _net(tmp_path)
+    assert net.status_at(chat.id, 5, "thinking") == "thinking"          # 一次也没变过
+    net._status_log[chat.id] = [(10, "thinking"), (20, "waiting"), (30, "idle")]
+    assert net.status_at(chat.id, 15, "idle") == "thinking"
+    assert net.status_at(chat.id, 30, "idle") == "idle"
+    assert net.status_at(chat.id, 5, "idle") == "idle"                 # 第一次变成 thinking：之前空闲
+    net._status_log[chat.id] = [(40, "idle")]
+    assert net.status_at(chat.id, 35, "idle") == "thinking"            # 第一次变成 idle：之前在忙（更早的已不在记录里）

@@ -162,6 +162,10 @@ def test_open_note_is_deferred_and_reply_is_held(tmp_path: Path):
         net.decide_held(held[0]["id"], "send", actor=bob)
     net.decide_held(held[0]["id"], "send", actor=alice)
     assert "底线是 50 万" in [m["text"] for m in net.conversation_detail(chat.id, actor=bob)["messages"]]
+    # 确认卡上只有正文：放行的这条回复的过程（读了哪份笔记、中途的话）仍只给所有者
+    sent = lambda u: next(m for m in net.conversation_detail(chat.id, actor=u)["messages"] if m["text"] == "底线是 50 万")  # noqa: E731
+    assert sent(bob)["wake"] == [] and sent(bob)["steps"] == []
+    assert any("q.md" in w for w in sent(alice)["wake"])
     # 只放行这一次：会话仍带着 Q，下一条回复还要问
     net.send_message(chat.id, "@A 还有吗", actor=bob, background=False)
     assert len(net.board(alice)["held"]) == 1

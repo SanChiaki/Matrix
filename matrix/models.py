@@ -394,6 +394,8 @@ class Message:
     via: str | None = None               # user：经哪个插件发的（插件页面经确认发出，或插件的触发代表启用它的人发出）、哪个助理起草的
     draft_id: str | None = None          # event：助理对话里起草的一条消息（前端渲染成确认卡）
     held_id: str | None = None           # event：一条等所有者确认的输出（所有者看到确认卡，别人只看到“等确认”）
+    process_private: bool = False        # agent：steps / wake 只给 private_to，不按对话放开（所有者确认后才发出的回复：
+                                         # 确认卡上只有正文，这一轮读过越界的来源，过程里可能带着它）
     claimed_by: str | None = None        # user：被插件的 route 分派给哪个成员认领（Agent id），每条只能认领一次
     answers: str | None = None           # user：这条消息回答了哪个问题（Question id）；提问的那一轮已经拿到，不再作为新消息送给它
     about: str | None = None             # event：说的是哪份资料 / 哪个技能（`file:<路径>`、`skill:<名字>`）；

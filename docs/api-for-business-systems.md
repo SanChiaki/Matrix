@@ -190,7 +190,7 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | `user_id` | string? | `user`：哪个用户发的 |
 | `mentions` | string[] | `user`：这条消息实际交给了哪些 Agent |
 | `attachments` | 附件说明[] | 带的文件（人传的、Agent 发的） |
-| `steps` | object[] | `agent`：这一轮的过程：`{kind: text, text}`（中途的话）、`{kind: tool, tool, brief, status}`（工具名与一行输入摘要，没有工具输出）。看得到这个会话的人都拿得到（群聊是项目的全部参与者，项目会话是开会话的人）；端侧 Agent 在有别人的项目里只有它的所有者拿得到，别人是 `[]` |
+| `steps` | object[] | `agent`：这一轮的过程：`{kind: text, text}`（中途的话）、`{kind: tool, tool, brief, status}`（工具名与一行输入摘要，没有工具输出）。看得到这个会话的人都拿得到（群聊是项目的全部参与者，项目会话是开会话的人）；端侧 Agent、外部平台 Agent（公共的除外）在有别人的项目里，以及所有者确认后才发出的回复，只有 Agent 的所有者拿得到，别人是 `[]` |
 | `task_ids` | string[] | `agent`：这一轮里它发起的委托 |
 | `answers` | string? | `user`：这条消息回答了哪个提问（提问 id） |
 | `ts` | number | 时间 |
@@ -656,6 +656,8 @@ curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=1042&until=idle" $A
 | `messages` | 消息对象[] | 这个用户看得到的全部消息，按时间先后 |
 | `members` | string[] | 这个会话里能 @ 的 Agent id（默认回答成员排第一） |
 | `running` | string[] | 这一刻正在回答的 Agent id |
+| `live` | object | `{Agent id: 过程条目[]}`：正在回答的 Agent 这一轮到目前为止的过程（同消息的 `steps`）；只含这个用户看得到过程的那些 |
+| `stoppable` | string[] | 这个用户能终止的正在回答的 Agent（`POST …/seats/{agent_id}/stop`）：只有 Agent 的所有者，公共 Agent 是这一轮的调用方 |
 | `questions` | 提问对象[] | 这个会话里等这个用户回答的提问；每项另有 `can_answer` |
 | `senders` | object | `{用户 id: 邮箱}`：消息里出现过的发送人 |
 | `seq` | integer | 这份详情对应的事件序号：用 `GET /api/events?conversation=<id>&since=<seq>` 接着收，不漏（最多重复一条，按 `id` 去重） |
@@ -798,7 +800,7 @@ curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=$SEQ&until=idle" $A
 | `message.added` | `conversation_id`、`message`（消息对象） | 对话里多了一条消息；`message.role == "agent"` 就是 Agent 的回答 |
 | `conversation.updated` | `conversation`（会话对象） | 状态、标题、默认成员等变了；`status` 回到 `idle` 表示这一轮结束 |
 | `conversation.deleted` | `conversation_id` | 会话被删了 |
-| `run.progress` | `context_id`（`<conv_id>/<agent_id>`）、`agent_id`、`conversation_id`、`step`（同 `steps` 的一条） | Agent 运行中的过程，用来显示“正在做什么”；看得到这个会话的人都收得到。这一轮读过会话里有人不该看的资料时、端侧 Agent 在有别人的项目里，只推给 Agent 的所有者；委托里的过程只给委托两端的所有者 |
+| `run.progress` | `context_id`（`<conv_id>/<agent_id>`）、`agent_id`、`conversation_id`、`step`（同 `steps` 的一条） | Agent 运行中的过程，用来显示“正在做什么”；看得到这个会话的人都收得到。这一轮读过会话里有人不该看的资料时、端侧 Agent 与外部平台 Agent（公共的除外）在有别人的项目里，只推给 Agent 的所有者；委托里的过程只给委托两端的所有者 |
 | `project.updated` | `project`（项目对象） | 项目的成员、默认回答成员、参与者变了 |
 | `project.invited` | `project_id`、`user_id`、`invitation` | 这个人收到了邀请 |
 | `project.deleted` | `project_id` | 项目被删了 |

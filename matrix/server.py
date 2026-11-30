@@ -1889,16 +1889,6 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
         return network.question_view(q)
 
     # ---- 事件流（按用户过滤） ----
-    def _status_at(cid: str, seq: int, now: str) -> str:
-        """对话在第 seq 个事件那一刻的状态：那之前它的最后一条 conversation.updated；内存里没有（很久没变过）时，
-        seq 之后也没有它的状态事件就是现在的状态，否则按 idle（对话平时停在 idle）。"""
-        def mine(e) -> bool:
-            return e.type == "conversation.updated" and (e.data.get("conversation") or {}).get("id") == cid
-        ev = network.bus.last_before(seq, mine)
-        if ev is not None:
-            return str((ev.data.get("conversation") or {}).get("status") or "idle")
-        return now if not any(mine(e) for e in network.bus.since(seq)) else "idle"
-
     @app.get("/api/events")
     async def events(request: Request, user: Me, since: int = 0,
                      conversation: list[str] = Query(default=[], max_length=20),
@@ -1914,7 +1904,7 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
         for cid in convs:  # 先查可见性：看不到的对话不悄悄推空流
             c = await run_in_threadpool(network.visible_conv, cid, user.id)
             if until:
-                busy = _status_at(cid, start, c.status) != "idle"
+                busy = network.status_at(cid, start, c.status) != "idle"
 
         async def stream():
             nonlocal busy

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import base64
+import bisect
 import hashlib
 import hmac
 import inspect
@@ -305,6 +306,7 @@ class Network:
             self.bus.attach(self.store.backend.events)
         self._contexts: dict[str, ExecContext] = {}
         self._live: dict[str, list[dict[str, Any]]] = {}  # 运行中的执行上下文 id → 过程（不持久化）
+        self._status_log: dict[str, list[tuple[int, str]]] = {}  # 对话 → 最近的状态变化（事件序号, 新状态），不持久化
         self._running: set[str] = set()   # 正在跑一轮的执行上下文 id
         self._waking = 0                   # 一轮结束后正在唤醒排队的沙箱运行（还没登记进 _running）：wait_quiet 也要等
         self._stops: dict[str, threading.Event] = {}  # 正在跑的一轮 -> 人终止它的信号（stop_run）
@@ -449,8 +451,9 @@ class Network:
             return False
         if not (conv.kind == "project" or (conv.kind == "session" and actor == conv.owner_id)):
             return False
-        if a.device_runtime and (g := self.store.projects.get(conv.project_id or "")) is not None and g.shared:
-            return False
+        if (a.device_runtime or (a.remote and not a.is_public)) and \
+                (g := self.store.projects.get(conv.project_id or "")) is not None and g.shared:
+            return False  # 端侧、外部平台 Agent：网络不知道它在那边读了什么；公共的外部平台 Agent 按维护组设公共时的承诺放开
         if live:
             seat = conv.seats.get(a.id)
             if seat is not None and seat.session_sources and flow.passes(
@@ -4836,6 +4839,7 @@ class Network:
             if not conv.archived:
                 raise NetworkError("群聊随项目存在、私聊随 Agent 存在，不能删除；可以清空聊天记录")
             del self.store.conversations[conv_id]
+            self._status_log.pop(conv_id, None)
             self._prune_attachments(conv_id)
             self.store.save()
             self._forget_platform_uploads(conv)
@@ -5358,7 +5362,24 @@ class Network:
                 return
             conv.status = status
             self.store.save()
-        self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+        ev = self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+        with self._lock:
+            log = self._status_log.setdefault(conv.id, [])
+            bisect.insort(log, (ev.seq, status))
+            del log[:-STATUS_LOG]
+
+    def status_at(self, conv_id: str, seq: int, now: str) -> str:
+        """对话在第 seq 个事件那一刻的状态（GET /api/events?until=idle 用）：那之前最后一次状态变化；
+        记下的变化都在 seq 之后时，按第一次变化反推（状态只在变的时候记：第一次变成 idle，之前就在忙）；
+        一次也没变过就是现在的状态。只看内存，不翻事件库。"""
+        with self._lock:
+            log = list(self._status_log.get(conv_id, []))
+        if not log:
+            return now
+        before = [s for q, s in log if q <= seq]
+        if before:
+            return before[-1]
+        return "thinking" if log[0][1] == "idle" else "idle"
 
     def _notify_delegator(self, task: Task, kind: str) -> None:
         """把委托回报放进委托方的收件箱：委托方在对话里的席位，或上一级任务。"""
@@ -6867,6 +6888,7 @@ class Network:
                 self._append(conv, Message(id=new_id("msg"), role="agent", agent_id=agent.id, text=h.text,
                                            task_ids=list(h.extra.get("task_ids", [])), steps=list(h.extra.get("steps", [])),
                                            wake=list(h.extra.get("wake", [])), private_to=sorted(self._owner_set(agent)),
+                                           process_private=True,  # 所有者确认的是正文：过程仍只给他
                                            attachments=list(h.extra.get("attachments", []))))
         elif h.kind == "delivery" and agent is not None and g is not None:
             task = self.store.tasks.get(h.context_id)
@@ -10250,11 +10272,12 @@ class Network:
         """调用方持有锁。过程（steps、wake）按 sees_process；委托链接只给看得到那个委托的人（两端所有者）。"""
         d = _msg(m)
         if actor is not None and m.private_to and actor not in m.private_to:
-            if not self.sees_process(self.store.agents.get(m.agent_id or ""), actor, conv):
+            if m.process_private or not self.sees_process(self.store.agents.get(m.agent_id or ""), actor, conv):
                 d["steps"], d["wake"] = [], []
             d["task_ids"] = [t for t in m.task_ids if t in self.store.tasks and self.can_see_task(self.store.tasks[t], actor)]
         d.pop("audience", None)
         d.pop("private_to", None)
+        d.pop("process_private", None)
         return d
 
     def _members(self, conv: Conversation) -> list[str]:
@@ -10692,6 +10715,7 @@ def _safe(key: str) -> str:
 
 
 MAX_STEPS = 200  # 单轮最多保留的过程条目
+STATUS_LOG = 32  # 每个对话记下的最近几次状态变化（事件流 until=idle 判断 since 那一刻在不在忙）
 
 
 def _step(ev: dict[str, Any]) -> dict[str, Any] | None:

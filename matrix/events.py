@@ -67,14 +67,6 @@ class EventBus:
         with self._cond:
             return self._older(seq) + self._events[max(0, seq - self._offset):]
 
-    def last_before(self, seq: int, pred: Any) -> Event | None:
-        """内存里序号不大于 seq、满足 pred 的最后一条事件（只看内存，库里更早的不翻）。"""
-        with self._cond:
-            for ev in reversed(self._events[:max(0, seq - self._offset)]):
-                if pred(ev):
-                    return ev
-            return None
-
     def wait(self, seq: int, timeout: float) -> list[Event]:
         with self._cond:
             if self._offset + len(self._events) <= seq and not self.closed:
