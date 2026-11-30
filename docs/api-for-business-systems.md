@@ -776,6 +776,10 @@ data: {"seq": 132, "type": "message.added", "ts": 1795677856.27, "data": {"conve
 - 服务重启后序号从头计：重连后收到的 `seq` 比手里的小是正常的，以 `GET /api/conversations/{conv_id}` 对一次。
 - 回答不是逐字流式的：一轮结束时整条到。委托出去时 Agent 可能先回一条（“已交给…”），委托回来再回一条：以 `idle` 为准。
 - 不带 `since` 时会从头补发，按会话过滤也一样（补的是这个会话的历史）：只想要新的就带上 `seq`。
+- `until=idle` 以 `since` 那一刻为准：那时会话在忙（上一条还在答），下一个 `idle` 就关流；那时空闲，要先见到它忙（`thinking` / `waiting`）再回到 `idle` 才关。
+  发消息后先到的那条 `conversation.updated`（项目会话自动起标题）不会让它提前关流。
+- `conversation.updated` 里的会话对象是**推送那一刻**的样子（补发的旧事件也是），不是事件发生时的；判断这一轮做完用 `until=idle` 关流，或看最后一条。
+- 浏览器的 `EventSource` 在服务端关流后会自己重连：用 `until=idle` 时收到 `idle` 那条就调 `close()`。后端调用不受影响。
 
 **错误**：404（`conversation` 里有看不到的会话）；422（`until` 不是 `idle`，或 `until` 没带、带了几个 `conversation`）。
 

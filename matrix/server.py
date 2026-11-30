@@ -1889,6 +1889,16 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
         return network.question_view(q)
 
     # ---- 事件流（按用户过滤） ----
+    def _status_at(cid: str, seq: int, now: str) -> str:
+        """对话在第 seq 个事件那一刻的状态：那之前它的最后一条 conversation.updated；内存里没有（很久没变过）时，
+        seq 之后也没有它的状态事件就是现在的状态，否则按 idle（对话平时停在 idle）。"""
+        def mine(e) -> bool:
+            return e.type == "conversation.updated" and (e.data.get("conversation") or {}).get("id") == cid
+        ev = network.bus.last_before(seq, mine)
+        if ev is not None:
+            return str((ev.data.get("conversation") or {}).get("status") or "idle")
+        return now if not any(mine(e) for e in network.bus.since(seq)) else "idle"
+
     @app.get("/api/events")
     async def events(request: Request, user: Me, since: int = 0,
                      conversation: list[str] = Query(default=[], max_length=20),
@@ -1898,11 +1908,17 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
         convs = set(conversation)
         if until and len(convs) != 1:
             raise HTTPException(422, "until=idle 要和一个 conversation 一起用")
+        start = resume_seq(since, request.headers.get("last-event-id"), network.bus.last_seq)
+        busy = False  # until=idle：这个对话在 since 那一刻在忙，或流里见到它忙了，之后的 idle 才算做完。
+        # 发消息时先到的那条 conversation.updated（自动起标题等）也是 idle，不能据此关流
         for cid in convs:  # 先查可见性：看不到的对话不悄悄推空流
-            await run_in_threadpool(network.visible_conv, cid, user.id)
+            c = await run_in_threadpool(network.visible_conv, cid, user.id)
+            if until:
+                busy = _status_at(cid, start, c.status) != "idle"
 
         async def stream():
-            seq = resume_seq(since, request.headers.get("last-event-id"), network.bus.last_seq)
+            nonlocal busy
+            seq = start
             yield "retry: 2000\n\n"
             wrote = time.monotonic()
             while not network.bus.closed:
@@ -1920,9 +1936,13 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
                         out = {**ev.to_dict(), "data": data}
                         yield f"id: {ev.seq}\ndata: {json.dumps(out, ensure_ascii=False)}\n\n"
                         wrote = time.monotonic()
-                    if until and (ev.type == "conversation.deleted" or (
-                            ev.type == "conversation.updated" and (ev.data.get("conversation") or {}).get("status") == "idle")):
+                    if until and ev.type == "conversation.deleted":
                         return
+                    if until and ev.type == "conversation.updated":
+                        if (ev.data.get("conversation") or {}).get("status") != "idle":
+                            busy = True
+                        elif busy:
+                            return
 
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

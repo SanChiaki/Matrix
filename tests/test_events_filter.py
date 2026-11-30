@@ -82,3 +82,38 @@ def test_event_conversation_mapping(tmp_path: Path):
     assert ec({"context_id": f"{chat.id}/{a.id}"}) == chat.id
     assert ec({"context_id": t.id}) == chat.id
     assert ec({"project": {"id": g.id}}) is None
+
+
+def test_until_idle_waits_through_session_title_update(tmp_path: Path):
+    """项目会话第一条消息会自动起标题：那条 conversation.updated 还是 idle，不能据此关流；要等这一轮做完。"""
+    net, alice, bob, a, b, g, chat = _net(tmp_path)
+    c = client(net, "bob@x.io")
+    conv = c.post(f"/api/projects/{g.id}/sessions", json={"agent": a.id}).json()
+    sent = c.post(f"/api/conversations/{conv['id']}/messages", json={"text": "@A 研究一下"}).json()
+    evs = _events(c, conversation=conv["id"], since=sent["seq"], until="idle")
+    ups = [e["data"]["conversation"] for e in evs if e["type"] == "conversation.updated"]
+    assert ups[0]["title"]  # 起标题的那条先到（事件本身是 idle；推出去的是推送那一刻的会话视图）
+    assert sum(1 for e in net.bus.since(sent["seq"]) if e.type == "conversation.updated"
+               and e.data["conversation"]["id"] == conv["id"] and e.data["conversation"]["status"] == "idle") >= 2
+    replies = [e["data"]["message"]["text"] for e in evs if e["type"] == "message.added"
+               and e["data"]["message"]["role"] == "agent"]
+    assert replies == ["已委托 B", "A 汇总完成"] and ups[-1]["status"] == "idle"
+
+
+def test_until_idle_when_already_busy_at_connect(tmp_path: Path):
+    """连上时这个会话已经在忙（上一条还在答）：流里可能没有新的 thinking，下一个 idle 就是做完。"""
+    net, alice, bob, a, b, g, chat = _net(tmp_path)
+    c = client(net, "bob@x.io")
+    chat.status = "thinking"
+    net.bus.emit("conversation.updated", conversation=chat.to_dict(full=False))  # since 之前就在忙
+    seq = net.bus.last_seq
+    chat.status = "idle"
+    net.bus.emit("conversation.updated", conversation=chat.to_dict(full=False))  # 连上之前就做完了：补推这条就关流
+    evs = _events(c, conversation=chat.id, since=seq, until="idle")
+    assert len(evs) == 1 and evs[0]["type"] == "conversation.updated"  # 推完这一条就关流
+
+
+def test_conversation_filter_limit(tmp_path: Path):
+    net, alice, bob, a, b, g, chat = _net(tmp_path)
+    c = client(net, "bob@x.io")
+    assert c.get("/api/events", params={"conversation": [chat.id] * 21}).status_code == 422

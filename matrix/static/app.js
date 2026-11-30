@@ -514,6 +514,17 @@ const throttle = (fn, ms) => {
 const schedule = throttle(() => reload().catch(() => {}), 250);
 const scheduleConv = throttle(() => refreshConv(), 250);
 const scheduleTask = throttle(() => renderTask(), 400);
+const scheduleThread = throttle(() => { if (chatShown()) renderThread(); }, 150);
+// 同服务端 _live 的合并：工具结果只更新对应调用的状态，其余追加，最多留 200 步
+function mergeStep(live, step) {
+  if (step.kind === "result") {
+    const s = [...live].reverse().find((x) => x.call_id === step.call_id);
+    if (s) s.status = step.status;
+    return;
+  }
+  live.push(step);
+  if (live.length > 200) live.splice(0, live.length - 200);
+}
 
 function onEvent(ev) {
   S.seq = ev.seq;  // 事件流按序到达：最后收到的就是续接点（服务重启后序号会从头计）
@@ -523,7 +534,11 @@ function onEvent(ev) {
     else S.running.delete(d.task.id);
   }
   if (ev.type === "run.progress") {
-    if (chatShown() && d.conversation_id === S.convId) scheduleConv();
+    if (chatShown() && d.conversation_id === S.convId) {
+      // 群聊里人人都收得到过程：这一轮已经在显示时就地合进这一步，不再整个重拉对话（只有一轮开始时拉一次）
+      const live = d.context === "seat" && S.conv?.id === d.conversation_id ? S.conv.live?.[d.agent_id] : null;
+      if (live && d.step) { mergeStep(live, d.step); scheduleThread(); } else scheduleConv();
+    }
     if (d.context === "task" && d.context_id === S.taskSel) scheduleTask();
     return;
   }
