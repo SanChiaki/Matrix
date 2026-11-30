@@ -3305,6 +3305,8 @@ function renderThread() {
   // 切到另一个对话、它的数据还没到时，S.conv 还是上一个对话：显示“加载中”，不把上一个对话画进来
   const c = S.conv && S.convId && S.conv.id !== S.convId ? { id: S.convId, loading: true } : S.conv;
   if (!c) return;
+  // 这次是不是第一次把这个对话画出来（换了对话，或刚从“加载中”变成有内容）：是的话画完滚到最新消息
+  const firstPaint = !c.loading && $("#thread").dataset.conv !== c.id;
   $("#thread").dataset.conv = c.loading ? "" : c.id;  // 线程里现在画的是哪个对话（showProjectChat 据此补画）
   if (c.missing || c.loading || c.failed) {
     $("#thread-head").innerHTML = "";
@@ -3458,7 +3460,9 @@ function renderThread() {
     : "@ 一个成员把任务交给它。它可以自己做，也可以在项目里找合适的成员委托。")}</li>`);
   // 按条比对，只换变了的那几条（长对话整段重画会让滚动卡顿）；新换上的节点才需要绑事件
   const fresh = patchList(th, items);
-  if (atBottom) th.scrollTop = th.scrollHeight;
+  if (atBottom || firstPaint) th.scrollTop = th.scrollHeight;
+  // 打开一个对话时停在最新消息：线程可能刚被挪进可见的那一栏（项目页的“对话”标签），布局好了再贴一次底
+  if (firstPaint) requestAnimationFrame(() => { if (th.dataset.conv === c.id) th.scrollTop = th.scrollHeight; });
   fresh.forEach((li) => bindThreadItem(li, th, c));
   // Agent 运行中也可以发消息：进被 @ 成员的收件箱排队，这一轮结束后送达
   $("#msg-form button[type=submit]").disabled = !dm && !g;
