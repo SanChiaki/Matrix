@@ -120,6 +120,7 @@
 | 工作目录 | 在数据目录里：`<data>/conversations/<对话>/…`、`<data>/tasks/<任务>/` | `<工作根目录>/<agent>/<场合>`，在用户电脑上 |
 | 只读材料（档案文件、附件、订阅、技能、插件挂载） | 每轮从数据目录整份拷进工作目录，运行后丢弃（`_run` 里的 `_mount_*`） | 清单 + 本机缓存，只传缺的（上一节） |
 | 私有目录 | `<data>/agents/<id>/` 每轮整份拷进 `agent-home/`，运行后按文件三方合并写回；越界来源的笔记不挂（不变量 22） | 留在用户电脑 `<根目录>/.homes/<agent>/`，连接器按同样的语义挂载与写回，网络碰不到；还没有来源标签，有别人的项目里不挂 |
+| 过程（`steps`、`run.progress`） | 跟着对话走，群聊里的人都看得到（只有工具名与输入摘要、中途的话） | 有别人的项目里只给所有者：读的是用户自己的电脑，网络不知道读了什么，摘要与中途的话可能带出本机路径与内容；回复照常全群可见 |
 | 沙箱 | 两层：dsh 自己的 bwrap 管写（只能写工作目录、权限覆盖层）；外面一层 bwrap 管读（阶段 0，`MATRIX_CLOUD_ISOLATION`）：外层里只有系统目录、Python 与 Matrix 代码、dsh 与 node（只读），这个执行单元的工作目录（原绝对路径）和它的 dsh 状态目录（读写）。外层不可用且不是 `required` 时只剩内层：**只管写不管读** | 看 harness：dsh 只有它自己的那层；Codex `workspace-write`；Claude Code 没有（权限按 `advisory` 收窄）。读的是用户自己的电脑 |
 | dsh 会话 | 每个执行单元（席位、委托）一个状态目录 `<data>/dsh-state/{seats/<对话>/<Agent>,tasks/<任务>}/` 当那一轮 dsh 的 HOME；共用的 `~/.dsh` 不再给云侧用，旧会话第一次在新方式下运行时搬进来（两处文件，搬不了就开新会话） | dsh 用用户自己的 `~/.dsh` |
 | 工作目录以外的写 | 一律写不进，也不审批（覆盖层不插应答者，`/internal/approval` 回 `unavailable`）；能力报告 `approval: sandbox-only` | dsh：沙箱拒绝 → 申请升权 → 连接器 → `approval.request` → 所有者逐次批准；Codex、Claude Code 没有审批上行 |

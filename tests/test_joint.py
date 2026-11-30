@@ -456,3 +456,26 @@ def test_process_follows_conversation_live_and_session(tmp_path: Path):
     assert _step({"type": "thinking", "text": "内心独白"}) is None
     assert _step({"type": "tool_result", "callId": "c1", "status": "completed", "output": "机密数据"}) == {
         "kind": "result", "call_id": "c1", "status": "completed"}
+
+
+def test_device_agent_process_stays_with_owner_in_shared_project(tmp_path: Path):
+    """端侧 Agent 读的是所有者的电脑，网络不知道读了什么：共享项目里过程只给所有者，回复照常全群可见。"""
+    from matrix.engine import seat_id
+
+    net = Network(ScriptedRuntime(lambda call: "好的"), tmp_path, seed=False)
+    alice, bob = users(net, "alice@x.io", "bob@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    g, chat = joint(net, alice, "bob@x.io", bob, [a.id])
+    net.send_message(chat.id, "@A 看看", background=False, actor=bob)
+    msg = next(m for m in chat.messages if m.role == "agent" and m.agent_id == a.id)
+    msg.steps = [{"kind": "tool", "tool": "read_file", "brief": "/Users/alice/薪资.xlsx", "status": "completed"}]
+    a.device_runtime = "dev-1"  # 改成端侧 Agent
+    sid = seat_id(chat.id, a.id)
+    ev = {"context": "seat", "context_id": sid, "agent_id": a.id, "conversation_id": chat.id, "step": msg.steps[0]}
+    view = lambda u: next(m for m in net.conversation_detail(chat.id, u)["messages"] if m["id"] == msg.id)  # noqa: E731
+    assert view(bob)["text"] == "好的" and view(bob)["steps"] == []        # 回复看得到，过程看不到
+    assert view(alice)["steps"] == msg.steps
+    assert net.event_view("run.progress", ev, bob) is None
+    assert net.event_view("run.progress", ev, alice) is not None
+    a.device_runtime = None                                               # 云侧 Agent：过程照常全群可见
+    assert view(bob)["steps"] == msg.steps and net.event_view("run.progress", ev, bob) is not None

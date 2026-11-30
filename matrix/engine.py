@@ -438,7 +438,9 @@ class Network:
         群聊里项目的参与者、项目会话里开会话的人都看得到（把 Agent 加进项目就是同意项目里的人用它、看它怎么做），
         此外照旧给 can_watch 的人（所有者；公共 Agent 是这里的调用方）。过程里只有工具名与输入摘要、中途的话，
         没有工具输出与思考（`_step`）。live：还在跑的这一轮，它读过的来源这里有人不该看时（不变量 22，回复会先给所有者确认），
-        实时过程只给 can_watch 的人。终止、续接、审批、失败说明仍只给 can_watch 的人。"""
+        实时过程只给 can_watch 的人。端侧 Agent 在共享项目里过程只给 can_watch 的人：它读的是所有者的电脑，
+        网络不知道读了什么（没有来源标签，不会拦回复），工具摘要与中途的话可能带出本机的路径与内容；回复照常全群可见。
+        终止、续接、审批、失败说明仍只给 can_watch 的人。"""
         if actor is None or a is None:
             return True
         if self.can_watch(a, actor, conv):
@@ -446,6 +448,8 @@ class Network:
         if conv is None or not self.can_see_conv(conv, actor):
             return False
         if not (conv.kind == "project" or (conv.kind == "session" and actor == conv.owner_id)):
+            return False
+        if a.device_runtime and (g := self.store.projects.get(conv.project_id or "")) is not None and g.shared:
             return False
         if live:
             seat = conv.seats.get(a.id)
