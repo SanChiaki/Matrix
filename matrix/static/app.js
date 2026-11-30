@@ -3414,7 +3414,7 @@ function renderThread() {
     const who = agent(aid);
     const pending = c.tasks.filter((t) => !t.parent_task_id && !assigned.has(t.id) && t.delegator_id === aid).map((t) => t.id);
     items.push(`<li class="msg agent">${avatar(who?.name, "sm")}<div class="content"><div class="who"><b>${esc(who?.name)}</b>运行中
-      <button type="button" class="ghost sm stop-run" data-agent="${esc(aid)}" title="终止这一轮；会话保留，之后可以点“继续”接着做">停止</button></div>
+      ${(c.stoppable || []).includes(aid) ? `<button type="button" class="ghost sm stop-run" data-agent="${esc(aid)}" title="终止这一轮；会话保留，之后可以点“继续”接着做">停止</button>` : ""}</div>
       ${stepsHtml(live, true)}${pending.length ? `<div class="delegs">${treeOf(pending)}</div>` : ""}
       <span class="typing" aria-label="处理中"><i></i><i></i><i></i></span></div></li>`);
   });

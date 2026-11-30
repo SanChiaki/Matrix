@@ -407,8 +407,8 @@
 | `session`（第一条） | `{session_id}` | 没有 | 开会话接口直接返回 `id` |
 | `delta` | `{text}`：入口 Agent 逐段的话 | 没有逐字流 | 回答在一轮结束时整条到（下一行） |
 | `done` | `{text}`：这一轮的完整回答 | `message.added` | `conversation_id` 是这个会话、`message.role` 是 `agent` 的那条，`message.text`；之后 `conversation.updated` 的 `status` 回到 `idle` 表示这一轮完了 |
-| `tool` | `{name, input: {brief}}` | 读者收不到 | `run.progress` 只推给 Agent 的所有者 |
-| `progress` | `{kind: task \| tool \| text, …}`：委托与执行方的进展 | `conversation.updated` | 只给状态：`thinking`（在想）/ `waiting`（等委托）/ `idle`；逐步过程同上只给所有者 |
+| `tool` | `{name, input: {brief}}` | `run.progress` | `step.kind: tool`：`step.tool`、`step.brief`（一行输入摘要）；会话里的 Agent 的读者都收得到，委托里执行方的工具只给委托两端的所有者 |
+| `progress` | `{kind: task \| tool \| text, …}`：委托与执行方的进展 | `run.progress`（`step.kind: text`：中途的话）、`conversation.updated` | 会话里 Agent 中途的话照推；委托的建立与状态只给委托两端的所有者，读者从回复的 `steps` 里的 `delegate` 一步看得到交给了谁，从 `conversation.updated` 的 `waiting` 知道还在等委托 |
 | `progress`（`kind: heartbeat`） | `{elapsed_s, working}` | 流本身的 `: keepalive` | 每 15 秒一条注释行 |
 | `error` | `{message}` | `message.added` 的 `role: system` 那条 | `message.text` 是原因 |
 | 15 分钟超时的 `error` | | 没有 | 异步了，没有这个上限 |

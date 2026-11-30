@@ -52,7 +52,7 @@ Raft、Kylon 的答案是“别让这种情况发生”，信任边界划在 Age
 | 私有目录 | 只读挂载，内容是维护人在维护面整理的公共资料；服务面写不回（决策 1） |
 | 工作台账 | 只列这个场合里的事，别处的工作连数量都不给 |
 | 模型会话 | 每个席位、每个委托各自一个会话（不变量 7 已成立），服务面的会话不跨场合续接 |
-| 过程可见性 | 过程、失败说明给**调用方**看；维护人只看用量：谁、何时、哪个场合类型、调了哪些工具、成功与否，不看内容（决策 3）。参照 GPTs 不让作者看对话（research: project-publishing#gpts-builder-privacy） |
+| 过程可见性 | 失败说明、终止、续接给**调用方**；过程跟着对话走（不变量 13）：私聊只有调用方，群聊里在场的人都看得到（维护人在群里也一样，因为他是参与者）；维护人在服务面只看用量：谁、何时、哪个场合类型、调了哪些工具、成功与否，不看内容（决策 3）。参照 GPTs 不让作者看对话（research: project-publishing#gpts-builder-privacy） |
 | 审批 | 服务面不开工作区外溢审批（不变量 14 的“所有者”在这里没有合适的人），只在沙箱里做 |
 | 权限 | **公共 Agent 的权限 = 愿意直接给所有用户的权限**：设成公共要管理员批准，批准时冻结权限，之后改权限重新批准 |
 | 凭证 | 要用户鉴权的系统用**调用者自己的授权**（决策 2）；调用者还没授权时，在他那边提示去连接，不借用维护人的。不涉及用户身份的公共信息（制度文档、公开目录）可以用部署方登记的服务凭证，只读 |
@@ -116,7 +116,7 @@ Raft、Kylon 的答案是“别让这种情况发生”，信任边界划在 Age
 | 归属 | `Network.can_use_agent`（维护它：所有者或维护人）、`can_call_agent`（能私聊、拉进项目：维护人或公共）、`can_watch`（看过程、终止、续接、工作目录：服务面是调用方） |
 | 申请与批准 | `set_maintainers`（只有所有者）、`request_public`（只在平台云侧、不是谁的助理；连接器必须在部署方目录里）、`review_public`（管理员；批准时冻结权限）、`withdraw_public` / 撤销 → `_end_public`（别人的私聊归档、没有维护人在的项目里移出） |
 | 服务面 | `_serving` + `_serve_seat`（私聊是对话主人；群聊是这一轮 @ 它的人，没有新的 @ 沿用上一个）；`_task_ctx`（委托为之而做的人）；有效权限 ∩ `public_authority` |
-| 隔离 | 私有目录只读、不写回（`_run`）；`_present` 里公共 Agent 的维护面（ME）对所有人在场，维护面以外的笔记 `open_note` 不给；`_ledger_for` 返回空；`request_approval` 直接拒绝；提问只问调用方；`_caller_connections` 只用调用方自己的目录连接器、几个人同时 @ 时不给；过程、失败说明只给 `_watchers` |
+| 隔离 | 私有目录只读、不写回（`_run`）；`_present` 里公共 Agent 的维护面（ME）对所有人在场，维护面以外的笔记 `open_note` 不给；`_ledger_for` 返回空；`request_approval` 直接拒绝；提问只问调用方；`_caller_connections` 只用调用方自己的目录连接器、几个人同时 @ 时不给；失败说明只给 `_watchers`，过程按 `sees_process` |
 | 维护人看用量 | 用量台账多一个 `public` 标记、`user` 记调用方；`public_usage`（谁、几轮、几次工具、哪种场合，不给内容）；`ledger` 里服务面的条目只有谁、什么场合、从什么时候 |
 | 兼容 | 旧数据缺字段取默认（个人的）；`Store._one_trust_domain` 不动公共 Agent 与维护人的私聊；`default_assistants` 不选公共 Agent |
 | 接口 | `GET /api/public-agents`；`PUT /api/agents/{id}/maintainers`；`POST|DELETE /api/agents/{id}/public`；`GET /api/agents/{id}/public/usage`；`GET /api/admin/public-agents`、`POST …/{id}/approve|reject` |
@@ -124,4 +124,4 @@ Raft、Kylon 的答案是“别让这种情况发生”，信任边界划在 Age
 | 测试 | `tests/test_public_agents.py` |
 
 **第一版的限制**：同一轮里有几个人 @ 它时不给连接器（说不清用谁的授权）；维护面只有维护人和它的私聊（维护人在自己项目里 @ 它也算服务面，不写回私有目录）；
-设成公共之前在项目里写下的笔记服务面不用；维护人不能看服务面的过程，出了问题由调用方把对话交出来。
+设成公共之前在项目里写下的笔记服务面不用；维护人不能看服务面的过程（他本人在场的群聊除外），出了问题由调用方把对话交出来。

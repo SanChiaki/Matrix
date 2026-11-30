@@ -190,7 +190,7 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | `user_id` | string? | `user`：哪个用户发的 |
 | `mentions` | string[] | `user`：这条消息实际交给了哪些 Agent |
 | `attachments` | 附件说明[] | 带的文件（人传的、Agent 发的） |
-| `steps` | object[] | `agent`：这一轮的过程（中间文本、工具调用）；只有这个 Agent 的所有者拿得到，别人是 `[]` |
+| `steps` | object[] | `agent`：这一轮的过程：`{kind: text, text}`（中途的话）、`{kind: tool, tool, brief, status}`（工具名与一行输入摘要，没有工具输出）。看得到这个会话的人都拿得到（群聊是项目的全部参与者，项目会话是开会话的人） |
 | `task_ids` | string[] | `agent`：这一轮里它发起的委托 |
 | `answers` | string? | `user`：这条消息回答了哪个提问（提问 id） |
 | `ts` | number | 时间 |
@@ -773,7 +773,7 @@ data: {"seq": 132, "type": "message.added", "ts": 1795677856.27, "data": {"conve
 | `message.added` | `conversation_id`、`message`（消息对象） | 对话里多了一条消息；`message.role == "agent"` 就是 Agent 的回答 |
 | `conversation.updated` | `conversation`（会话对象） | 状态、标题、默认成员等变了；`status` 回到 `idle` 表示这一轮结束 |
 | `conversation.deleted` | `conversation_id` | 会话被删了 |
-| `run.progress` | `context_id`（`<conv_id>/<agent_id>`）、`agent_id` 等 | Agent 运行中的过程；只给它的所有者，用来显示“正在做什么”，可以不管 |
+| `run.progress` | `context_id`（`<conv_id>/<agent_id>`）、`agent_id`、`conversation_id`、`step`（同 `steps` 的一条） | Agent 运行中的过程，用来显示“正在做什么”；看得到这个会话的人都收得到。这一轮读过会话里有人不该看的资料时只推给 Agent 的所有者；委托里的过程只给委托两端的所有者 |
 | `project.updated` | `project`（项目对象） | 项目的成员、默认回答成员、参与者变了 |
 | `project.invited` | `project_id`、`user_id`、`invitation` | 这个人收到了邀请 |
 | `project.deleted` | `project_id` | 项目被删了 |

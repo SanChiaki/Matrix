@@ -153,18 +153,19 @@ def test_service_face_keeps_nothing_and_shows_process_only_to_the_caller(tmp_pat
     with pytest.raises(NetworkError, match="unknown conversation"):
         net.conversation_detail(dm.id, maya)                 # 维护人看不到别人和它的私聊
 
-    # 群聊里：@ 它的人看过程，维护人哪怕在项目里也只看到回复
+    # 群聊里：过程跟着对话走，群里的人（包括维护人）都看得到；工作目录、终止仍只给 @ 它的人
     g, chat = joint(net, ben, "maya@x.io", maya, [pub.id])
     net.send_message(chat.id, "@报销助手 帮我看看", actor=ben, background=False)
     msg = next(m for m in reversed(chat.messages) if m.role == "agent" and m.agent_id == pub.id)
     assert msg.private_to == [ben]
     as_maya = next(m for m in net.conversation_detail(chat.id, maya)["messages"] if m["id"] == msg.id)
-    assert as_maya["steps"] == []
+    assert as_maya["steps"] and as_maya["steps"] == next(
+        m for m in net.conversation_detail(chat.id, ben)["messages"] if m["id"] == msg.id)["steps"]
     with pytest.raises(NetworkError, match="unknown seat"):
         net.workdir_files("seat", f"{chat.id}/{pub.id}", actor=maya)
     assert net.workdir_files("seat", f"{chat.id}/{pub.id}", actor=ben)["files"] is not None
     progress = [e for e in net.bus.since(0) if e.type == "run.progress" and e.data.get("context_id") == f"{chat.id}/{pub.id}"]
-    assert progress and not any(net.event_visible(e.type, e.data, maya) for e in progress)
+    assert progress and all(net.event_visible(e.type, e.data, maya) for e in progress)
     assert all(net.event_visible(e.type, e.data, ben) for e in progress)
     assert not any("你同时还在处理（工作台账）" in p for p in seen["prompt"][1:])
 
