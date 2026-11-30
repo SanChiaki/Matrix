@@ -616,6 +616,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AUTH -H "Content-Type: applica
 | `mentions` | string[] | 实际交给了哪些 Agent；`[]` = 没人接 |
 | `attachments` | 附件说明[] | |
 | `ts` | number | 时间 |
+| `seq` | integer | 发这条消息之前的事件序号：拿它当 `GET /api/events?since=` 的起点，这条消息引起的事件一条不漏 |
 
 **错误**
 
@@ -634,10 +635,16 @@ curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/messages $AUTH -H "Content-
 
 ```json
 {"id": "msg-0b850190", "role": "user", "text": "出差的打车费怎么报？",
- "mentions": ["agent-b5b043fe"], "attachments": [], "ts": 1795677856.27}
+ "mentions": ["agent-b5b043fe"], "attachments": [], "ts": 1795677856.27, "seq": 1042}
 ```
 
-收回答：订阅事件流（第 7 节）等 `message.added`，或轮询下面的详情接口直到 `status` 回到 `idle`。
+收回答：用返回的 `seq` 订阅这个会话的事件，做完自动关流（第 7 节）：
+
+```bash
+curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=1042&until=idle" $AUTH
+```
+
+`mentions` 是 `[]`（没人接）时不会有回答，也就等不到 `idle`，不要去等。
 同一个 Agent 还在回答上一条时再发，新消息排在后面接着答，不会丢。
 
 #### `GET /api/conversations/{conv_id}`：会话详情（含全部消息）
@@ -651,6 +658,7 @@ curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/messages $AUTH -H "Content-
 | `running` | string[] | 这一刻正在回答的 Agent id |
 | `questions` | 提问对象[] | 这个会话里等这个用户回答的提问；每项另有 `can_answer` |
 | `senders` | object | `{用户 id: 邮箱}`：消息里出现过的发送人 |
+| `seq` | integer | 这份详情对应的事件序号：用 `GET /api/events?conversation=<id>&since=<seq>` 接着收，不漏（最多重复一条，按 `id` 去重） |
 
 ```json
 {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe",
@@ -743,7 +751,9 @@ Agent 运行中向人提了问题（提问对象，`status=pending`）时，它�
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `since` | integer | 否（`0`：从服务还留着的最早一条开始补） | 从这个序号之后开始推。断线重连时填最后收到的 `seq`；只想要新的，先取 `GET /api/network` 的 `seq` |
+| `since` | integer | 否（`0`：从服务还留着的最早一条开始补） | 从这个序号之后开始推。断线重连时填最后收到的 `seq`；只想要新的，取 `GET /api/network`、`GET /api/conversations/{conv_id}` 或发消息返回的 `seq` |
+| `conversation` | string，可以给多个，最多 20 | 否（不给 = 全部） | 只推这些会话的事件：消息、会话状态、会话里 Agent 的过程、这些会话发出的委托（这个用户看得到的那些）。有一个看不到就 404 |
+| `until` | `idle` | 否 | 只能和**一个** `conversation` 一起用：这个会话回到 `idle`（这一轮连同委托都做完）或被删时，服务端推完那条就关流 |
 
 **请求头**：也认标准的 `Last-Event-ID`（有它时优先于 `since`）。
 
@@ -764,7 +774,18 @@ data: {"seq": 132, "type": "message.added", "ts": 1795677856.27, "data": {"conve
 - 每个用户一条连接（请求头里替谁，收到的就是谁的事件）。
 - 15 秒没有事件时发一行注释（`: keepalive`）保活；代理不要缓冲这条路径。
 - 服务重启后序号从头计：重连后收到的 `seq` 比手里的小是正常的，以 `GET /api/conversations/{conv_id}` 对一次。
-- 回答不是逐字流式的：一轮结束时整条到。
+- 回答不是逐字流式的：一轮结束时整条到。委托出去时 Agent 可能先回一条（“已交给…”），委托回来再回一条：以 `idle` 为准。
+- 不带 `since` 时会从头补发，按会话过滤也一样（补的是这个会话的历史）：只想要新的就带上 `seq`。
+
+**错误**：404（`conversation` 里有看不到的会话）；422（`until` 不是 `idle`，或 `until` 没带、带了几个 `conversation`）。
+
+“发一条、等它做完”的用法：
+
+```bash
+SEQ=$(curl -s -X POST $MATRIX/api/conversations/conv-fdfe42ba/messages $AUTH -H "Content-Type: application/json" \
+  -d '{"text": "出差的打车费怎么报？"}' | jq .seq)
+curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=$SEQ&until=idle" $AUTH
+```
 
 业务系统用得到的事件（别的类型忽略即可）：
 

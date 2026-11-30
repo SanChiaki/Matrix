@@ -10212,6 +10212,7 @@ class Network:
                     "tasks": sorted(tasks, key=lambda t: t["created_at"]), "proposals": proposals,
                     "requests": [self.request_card(r, actor) for r in self.store.requests.values()
                                  if r.conversation_id == conv_id and self.can_see_request(r, actor)],
+                    "seq": self.bus.last_seq,  # 这份快照对应的事件序号：GET /api/events?since= 从这里接，不漏
                     "approvals": approvals, "members": self._members(conv), "live": live, "running": running,
                     "stoppable": [a for a in live if a in mine],  # 看得到过程的人不一定能终止：只有 can_watch 的人
                     "questions": [{**self.question_view(q), "can_answer": actor is None or q.target_user_id == actor}
@@ -10277,6 +10278,30 @@ class Network:
             return k
 
     # ================= 事件可见性 =================
+    _CONV_KEYS = ("conversation", "task", "question", "approval", "request", "proposal", "held", "message")
+
+    def event_conversation(self, data: dict[str, Any]) -> str | None:
+        """事件属于哪个对话（按会话过滤事件流用，先于 event_view，只看字段、不持锁）：
+        conversation_id；嵌套对象（会话、委托、提问、审批……）里的 conversation_id；席位上下文“对话/Agent”；
+        委托上下文按委托所在的对话。都没有就是 None（不属于任何对话，按会话过滤时不推）。"""
+        if isinstance(c := data.get("conversation_id"), str):
+            return c
+        conv = data.get("conversation")
+        if isinstance(conv, dict) and isinstance(conv.get("id"), str):
+            return conv["id"]
+        for k in self._CONV_KEYS[1:]:
+            v = data.get(k)
+            if isinstance(v, dict) and isinstance(v.get("conversation_id"), str):
+                return v["conversation_id"]
+        ctx_id = data.get("context_id") or data.get("task_id")
+        if isinstance(ctx_id, str):
+            if "/" in ctx_id:
+                return ctx_id.partition("/")[0]
+            t = self.store.tasks.get(ctx_id)
+            if t is not None:
+                return t.conversation_id
+        return None
+
     def event_visible(self, ev_type: str, data: dict[str, Any], actor: str | None) -> bool:
         return self.event_view(ev_type, data, actor) is not None
 

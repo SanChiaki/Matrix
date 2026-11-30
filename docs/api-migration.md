@@ -369,13 +369,23 @@
 
 立即返回刚发的消息 `{id, role: "user", mentions, …}`，不等回答。
 
-**3. 收回答** `GET /api/events`（长连接 SSE，查询 `since` 或请求头 `Last-Event-ID` 断点续接），或轮询 `GET /api/conversations/{conv_id}`。
+**3. 收回答** `GET /api/events`（长连接 SSE）：
+
+| 参数 | 位置 | 类型与限制 | 必填 | 含义 |
+|---|---|---|---|---|
+| `conversation` | 查询 | 字符串，可以给多个，≤20 个 | | 只推这些会话的事件；有看不到的 404 |
+| `since` | 查询 | 整数 | | 从这个序号之后推：填上一步返回的 `seq`，发消息到连上之间的事件也补上 |
+| `until` | 查询 | `idle` | | 只和一个 `conversation` 一起用：这一轮（连同委托）做完就关流 |
+| `Last-Event-ID` | 请求头 | | | 断线重连，优先于 `since` |
+
+上一步返回的 `mentions` 是 `[]` 时没人接，不会有回答。不想维持长连接也可以轮询 `GET /api/conversations/{conv_id}`。
 
 | 旧参数 | 新参数 | 转换 |
 |---|---|---|
 | `service` | 路径 `project_id` | 原来服务 id 换成项目 id，业务系统里存一张对照 |
 | `message` | `text` | 上限 20000 → 8000，更长的作为附件发 |
 | `session_id`（不给 = 新会话） | 不给 → 先调第 1 步；给了 → 路径 `conv_id` | 会话 id 就是 `conv_id`，业务系统按用户存起来续接 |
+| 一次请求等到做完 | 发消息返回的 `seq` + `GET /api/events?conversation=<conv_id>&since=<seq>&until=idle` | 流从 `/svc/…/chat` 的响应挪到了单独一个请求 |
 | — | `mentions` | 新增：可以直接 @ 项目里的其他成员 |
 | — | `attachments` | 新增：旧接口不能带文件 |
 
@@ -400,13 +410,13 @@
 
 ## 六、`/svc` 的 SSE 事件 → `GET /api/events`
 
-旧流只属于这一次请求、只有这一个会话；新流是这个用户的全部事件，要按 `conversation_id` 过滤。
+旧流只属于这一次请求、只有这一个会话；新流带 `conversation=<conv_id>` 也只有这个会话，带 `until=idle` 也在做完时结束。
 
 | 旧事件 | 旧数据 | 新事件 | 新数据 / 怎么认 |
 |---|---|---|---|
-| `session`（第一条） | `{session_id}` | 没有 | 开会话接口直接返回 `id` |
+| `session`（第一条） | `{session_id}` | 没有 | 开会话接口直接返回 `id`；发消息返回 `seq` 当流的起点 |
 | `delta` | `{text}`：入口 Agent 逐段的话 | 没有逐字流 | 回答在一轮结束时整条到（下一行） |
-| `done` | `{text}`：这一轮的完整回答 | `message.added` | `conversation_id` 是这个会话、`message.role` 是 `agent` 的那条，`message.text`；之后 `conversation.updated` 的 `status` 回到 `idle` 表示这一轮完了 |
+| `done` | `{text}`：这一轮的完整回答 | `message.added` + 关流 | `message.role` 是 `agent` 的那几条（委托时可能先有一条“已交给…”）；`conversation.updated` 的 `status` 回到 `idle` 表示做完了，带 `until=idle` 时服务端推完这条就关流 |
 | `tool` | `{name, input: {brief}}` | `run.progress` | `step.kind: tool`：`step.tool`、`step.brief`（一行输入摘要）；会话里的 Agent 的读者都收得到，委托里执行方的工具只给委托两端的所有者 |
 | `progress` | `{kind: task \| tool \| text, …}`：委托与执行方的进展 | `run.progress`（`step.kind: text`：中途的话）、`conversation.updated` | 会话里 Agent 中途的话照推；委托的建立与状态只给委托两端的所有者，读者从回复的 `steps` 里的 `delegate` 一步看得到交给了谁，从 `conversation.updated` 的 `waiting` 知道还在等委托 |
 | `progress`（`kind: heartbeat`） | `{elapsed_s, working}` | 流本身的 `: keepalive` | 每 15 秒一条注释行 |
@@ -421,7 +431,7 @@
 2. **设默认 Agent**：`POST /api/projects` 的 `default_agent`，否则项目会话里没 @ 的消息没人接。
 3. **邀请读者**：替主持人 `POST …/invitations` `{email}`，再替读者 `POST …/invitation` `{accept: true}`；被邀请的人得先有账号（替他调一次任意接口）。
 4. **存两张对照**：原服务 id → 项目 id；每个用户 → 他的 `conv_id`。
-5. **改成异步收回答**：订阅 `GET /api/events` 或轮询，不再等一个请求返回。
+5. **改成两步收回答**：发消息拿 `seq`，再 `GET /api/events?conversation=<conv_id>&since=<seq>&until=idle`，做完关流。
 6. **改确认方式**：模板、插件第二次调传 `confirm: true`。
 
 逐步走一遍的例子见 [integration-project-sessions.md](integration-project-sessions.md) 场景一、场景二。

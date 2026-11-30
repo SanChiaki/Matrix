@@ -1763,10 +1763,11 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
 
     @app.post("/api/conversations/{conv_id}/messages")
     def send(conv_id: str, body: MessageIn, user: Me) -> dict:
+        seq = network.bus.last_seq  # 发之前的序号：GET /api/events?since= 从这里接，这条消息引起的事件一条不漏
         m = network.send_message(conv_id, body.text, body.mentions, actor=user.id,
                                  attachments=[a.model_dump() for a in body.attachments])
         return {"id": m.id, "role": m.role, "text": m.text, "mentions": m.mentions, "ts": m.ts,
-                "attachments": m.attachments}
+                "attachments": m.attachments, "seq": seq}
 
     # ---- 对话附件：先上传，再随消息发出；看不到对话的人上传、下载一律 404 ----
     @app.post("/api/conversations/{conv_id}/attachments")
@@ -1889,21 +1890,39 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
 
     # ---- 事件流（按用户过滤） ----
     @app.get("/api/events")
-    async def events(request: Request, user: Me, since: int = 0) -> StreamingResponse:
+    async def events(request: Request, user: Me, since: int = 0,
+                     conversation: list[str] = Query(default=[], max_length=20),
+                     until: Literal["idle"] | None = None) -> StreamingResponse:
+        """这个用户看得到的事件（SSE）。conversation=…（可以给几个）：只推这些对话的事件，先按对话筛再按人过滤；
+        看不到的对话 404。until=idle（只能和一个 conversation 一起用）：这个对话回到 idle（或被删）就结束。"""
+        convs = set(conversation)
+        if until and len(convs) != 1:
+            raise HTTPException(422, "until=idle 要和一个 conversation 一起用")
+        for cid in convs:  # 先查可见性：看不到的对话不悄悄推空流
+            await run_in_threadpool(network.visible_conv, cid, user.id)
+
         async def stream():
             seq = resume_seq(since, request.headers.get("last-event-id"), network.bus.last_seq)
             yield "retry: 2000\n\n"
+            wrote = time.monotonic()
             while not network.bus.closed:
                 evs = await asyncio.to_thread(network.bus.wait, seq, 15.0)
-                if not evs:
+                if time.monotonic() - wrote >= 15.0:  # 别处一直有事件、这条连接却没推什么时也要保活
                     yield ": keepalive\n\n"
-                    continue
+                    wrote = time.monotonic()
                 for ev in evs:
                     seq = ev.seq
+                    cid = network.event_conversation(ev.data) if convs else None
+                    if convs and cid not in convs:
+                        continue
                     data = network.event_view(ev.type, ev.data, user.id)  # 过滤并裁剪成这个用户能看的部分
                     if data is not None:
                         out = {**ev.to_dict(), "data": data}
                         yield f"id: {ev.seq}\ndata: {json.dumps(out, ensure_ascii=False)}\n\n"
+                        wrote = time.monotonic()
+                    if until and (ev.type == "conversation.deleted" or (
+                            ev.type == "conversation.updated" and (ev.data.get("conversation") or {}).get("status") == "idle")):
+                        return
 
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

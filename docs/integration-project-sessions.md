@@ -151,10 +151,15 @@ data: {"seq": 132, "type": "message.added", "ts": 1795677856.27,
                 "message": {"id": "msg-4f84b8b6", "role": "agent", "agent_id": "agent-b5b043fe", "text": "差旅报销需要……", ...}}}
 ```
 
-- 每个在线用户一条连接，推的是他看得到的所有事件；按 `data.conversation_id` 分到各个会话。
+- 不带 `conversation` 时推的是这个用户看得到的所有事件，按 `data.conversation_id` 分到各个会话；
+  只关心一个会话就带 `conversation=<conv_id>`（可以给多个），服务端只推这些会话的事件。
+- **发一条、等它做完**：发消息的返回里有 `seq`，用它连
+  `GET /api/events?conversation=<conv_id>&since=<seq>&until=idle`，这一轮（连同委托）做完服务端就关流；
+  发消息到连上之间到的事件也会补上。返回的 `mentions` 是 `[]`（没人接）时不要等。
+- 会话里 Agent 的每一步（`run.progress`：工具名与输入摘要、中途的话）也在流里，可以拿来显示“正在做什么”。
 - `message.added` 且 `message.role == "agent"`：Agent 的回答（一轮结束时整条到，不是逐字流式）。
 - `conversation.updated`：`conversation.status` 是 `thinking`（在回答）/ `waiting`（在等它委托出去的工作）/ `idle`（这一轮结束）。
-- 断了重连时带 `since=<最后收到的 seq>`；重连后以 `GET /api/conversations/{conv_id}` 对一次。
+- 断了重连时带 `since=<最后收到的 seq>`；也可以先 `GET /api/conversations/{conv_id}`（返回里有 `seq`），再用它的 `seq` 接着收。
 - 不想维持长连接：发完消息后每隔一两秒 `GET /api/conversations/{conv_id}`，直到 `status` 回到 `idle`，取新增的消息。
 
 ### 4. 发消息（替用户）
@@ -221,7 +226,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AS_USER $J -d '{"archived": tr
 | 服务的入口 Agent | 项目的**默认 Agent**（`default_agent`），每个会话也可以单独指定 |
 | 开放给应用的个人 Agent（所有者自动成为参与者） | 公共 Agent，或主持人自己的 Agent；别人的 Agent 要进项目，先邀请它的所有者，由所有者把自己的 Agent 加进来 |
 | 系统账号的连接器（负责人代授权） | 每个人用自己授权的连接器；平台 Agent 要用户身份时走调用方授权透传 |
-| `/svc` 一次请求 SSE 流式等到做完 | 发消息立即返回；回答在事件流 `GET /api/events` 里整条到（或轮询会话） |
+| `/svc` 一次请求 SSE 流式等到做完 | 发消息立即返回；用返回的 `seq` 连 `GET /api/events?conversation=<id>&since=<seq>&until=idle`，做完自动关流（回答整条到） |
 | 服务用量（`…/services/{sid}/usage`） | 没有按项目的用量接口；管理员在管理后台按用户、按模型看用量 |
 
 ### 功能与接口对照
@@ -266,7 +271,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AS_USER $J -d '{"archived": tr
 | 原功能 | 原接口 | 新功能 | 新接口 | 区别 |
 |---|---|---|---|---|
 | 看服务名片（名称、说明） | `GET /svc/agents/{service}` | 看项目：成员、默认 Agent | `GET /api/projects/{project_id}`（读者） | 无 |
-| 调用服务：发一条消息，同一次请求 SSE 流式等到做完 | `POST /svc/agents/{service}/chat` `{message, session_id?}` | 第一次开项目会话；之后在会话里发消息；回答从事件流收 | `POST /api/projects/{project_id}/sessions`（读者，返回 `conv_id`）、`POST /api/conversations/{conv_id}/messages` `{text}`、`GET /api/events`（读者） | 发消息立即返回，不等回答；回答一轮结束时整条到（`message.added`），不是逐字流式；不想维持长连接就轮询 `GET /api/conversations/{conv_id}` |
+| 调用服务：发一条消息，同一次请求 SSE 流式等到做完 | `POST /svc/agents/{service}/chat` `{message, session_id?}` | 第一次开项目会话；之后在会话里发消息；回答从事件流收 | `POST /api/projects/{project_id}/sessions`（读者，返回 `conv_id`）、`POST /api/conversations/{conv_id}/messages` `{text}`、`GET /api/events`（读者） | 发消息立即返回，不等回答；回答一轮结束时整条到（`message.added`），不是逐字流式；收回答用 `GET /api/events?conversation=<conv_id>&since=<发消息返回的 seq>&until=idle`，做完关流 |
 | 续接（带上 `session_id`） | `POST /svc/agents/{service}/chat` `{session_id}` | 往同一个会话继续发 | `POST /api/conversations/{conv_id}/messages`（读者） | `session_id` 就是现在的 `conv_id` |
 | 看过程：委托建了 / 换了状态、执行方的工具与中途的话、心跳 | `/svc/…/chat` 流里的 `tool`、`progress` 事件 | 会话里 Agent 的过程与状态 | `GET /api/events` 的 `run.progress`（每一步：工具名与输入摘要、中途的话）与 `conversation.updated`（`thinking` / `waiting` / `idle`，读者） | 读者看得到会话里 Agent 的每一步，没有工具输出；委托里执行方的过程只给委托两端的所有者 |
 | 中断这一轮 | `POST /svc/sessions/{session_id}/interrupt` | 打断正在回答的那个 Agent | `POST /api/conversations/{conv_id}/seats/{agent_id}/stop`（那个 Agent 的所有者；公共 Agent 由读者自己） | 要指明打断哪个 Agent；读者停不了主持人的 Agent，要替主持人调 |
@@ -337,7 +342,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AS_USER $J -d '{"archived": tr
 - [ ] 确定每个项目的主持人（真实用户），确认升级后项目转到了谁名下
 - [ ] 原来的每个服务改成一个项目：成员、默认 Agent、资料与可见范围（上一节）
 - [ ] 原来服务的读者改成逐个邀请；业务系统里补上“用户第一次进来时邀请 + 接受”
-- [ ] 调用路径改成：开项目会话 → 发消息 → 订阅事件（或轮询），保存 `conv_id` 以便续接
+- [ ] 调用路径改成：开项目会话 → 发消息（拿 `seq`）→ `GET /api/events?conversation=…&since=…&until=idle`，保存 `conv_id` 以便续接
 - [ ] 原来依赖系统账号连接器的，改成让每个用户授权自己的连接器
 - [ ] 用一个测试用户把场景一、场景二从头走一遍
 
