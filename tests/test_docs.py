@@ -35,6 +35,7 @@ def test_documented_request_fields_cover_the_models():
         "PATCH /api/sessions/{conv_id}": server.SessionPatch,
         "POST /api/conversations/{conv_id}/messages": server.MessageIn,
         "POST /api/questions/{question_id}": server.AnswerIn,
+        "POST /api/conversations": server.ConversationIn,
     }
     for head, model in cases.items():
         body = sections[head]
@@ -66,6 +67,7 @@ def test_conversation_doc_request_fields_cover_the_models():
         "POST /api/conversations/{conv_id}/messages": server.MessageIn,
         "POST /api/questions/{question_id}": server.AnswerIn,
         "POST /api/conversations/{conv_id}/resume": server.ResumeIn,
+        "POST /api/conversations": server.ConversationIn,
     }
     for head, model in cases.items():
         body = sections[head]

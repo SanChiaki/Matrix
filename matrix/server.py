@@ -521,10 +521,12 @@ class SchedulePatch(BaseModel):
 
 
 class ConversationIn(BaseModel):
-    """打开对话：project_id → 这个项目的群聊；agent_id → 和它的私聊（第一次打开时创建）。"""
+    """打开对话：project_id → 这个项目的群聊；agent_id → 和它的私聊主会话（第一次打开时创建）；
+    agent_id + new=true → 另开一个私聊会话（title 不给时先是“新会话”，发第一条消息后按内容起）。"""
     project_id: str | None = None
     agent_id: str | None = None
     title: str = Field("", max_length=120)
+    new: bool = False
 
 
 class AttachmentIn(BaseModel):
@@ -1745,7 +1747,8 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
 
     @app.post("/api/conversations")
     def create_conversation(body: ConversationIn, user: Me) -> dict:
-        return network.create_conversation(body.project_id, body.agent_id, body.title, actor=user.id).to_dict(full=False)
+        return network.create_conversation(body.project_id, body.agent_id, body.title, actor=user.id,
+                                           new=body.new).to_dict(full=False)
 
     @app.get("/api/conversations/{conv_id}")
     def conversation(conv_id: str, user: Me) -> dict:

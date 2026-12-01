@@ -458,7 +458,9 @@ class Seat:
 
 @dataclass
 class Conversation:
-    """参照 Raft：每个项目有且只有一个项目群聊（频道）；每个（用户, Agent）有且只有一个私聊。
+    """参照 Raft：每个项目有且只有一个项目群聊（频道）。每个（用户, Agent）可以有多个私聊会话，其中有且只有一个
+    主会话（primary）：助理对话的 home、定时、早报、IM 都落在它上面；其余是人另开的会话，各自的记录、模型会话、
+    工作目录都隔离，长期记忆在 Agent 的私有目录里（所有对话共用）。
     项目会话：一个人在项目里和自己的助理私下对话，可以有多个，只有这个人看得到。
     archived 的对话只读：项目被删除后的群聊、旧版本遗留的多余对话、人归档的项目会话。"""
 
@@ -472,6 +474,7 @@ class Conversation:
     messages: list[Message] = field(default_factory=list)
     status: str = "idle"                 # idle | thinking（有席位在跑一轮）| waiting（有进行中的委托）
     archived: bool = False
+    primary: bool = False                # 私聊：这个（用户, Agent）的主会话（不能归档、删除；POST /api/conversations 不带 new 时返回它）
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     # 跨平台的文件（docs/files-across-platforms.md）：多轮里反复提到的同一个文件 id 指哪份附件

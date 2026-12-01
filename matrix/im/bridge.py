@@ -536,7 +536,8 @@ class ImBridge:
 
     def _home_conv(self, conv_id: str) -> Any:
         c = self.net.store.conversations.get(conv_id or "")
-        if c is None or c.kind != "dm" or not c.owner_id or not self.net._is_home(c):
+        # 只跟助理的主会话：另开的助理会话是网页上的，不往 IM 推（IM 里的回复也只进主会话）
+        if c is None or c.kind != "dm" or not c.primary or not c.owner_id or not self.net._is_home(c):
             return None
         return c
 

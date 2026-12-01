@@ -688,9 +688,9 @@ class Store:
         self.default_assistants()
 
     def _one_chat_each(self) -> None:
-        """每个项目一个项目群聊、每个（用户, Agent）一个私聊（参照 Raft 的频道与 DM）。
-        旧版本可以开多个对话：最近活跃的那个作为正式的群聊 / 私聊，其余归档为只读，记录不丢。
-        没有群聊的项目补建一个。项目会话本来就可以有多个，只在项目不在了时归档。"""
+        """每个项目一个项目群聊、每个（用户, Agent）一个私聊主会话（参照 Raft 的频道与 DM）。
+        旧版本可以开多个群聊：最近活跃的那个作为正式的群聊，其余归档为只读，记录不丢。私聊：有主会话标记之前的数据
+        最近活跃的那个标成主会话，其余照旧归档；有主会话的，人另开的私聊会话照常保留，多个主会话时只留最近活跃的那个。没有群聊的项目补建一个。项目会话本来就可以有多个，只在项目不在了时归档。"""
         live: dict[tuple[str, ...], list[Conversation]] = {}
         for c in self.conversations.values():
             if c.archived:
@@ -704,8 +704,15 @@ class Store:
                 c.archived = True
                 continue
             live.setdefault(key, []).append(c)
-        for convs in live.values():
+        for key, convs in live.items():
             convs.sort(key=lambda c: -c.updated_at)
+            if key[0] == "dm" and any(c.primary for c in convs):  # 多个主会话时只留最近活跃的那个
+                prim = next(c for c in convs if c.primary)
+                for c in convs:
+                    c.primary = c is prim
+                continue
+            if key[0] == "dm":  # 没有主会话标记的旧数据：最近活跃的那个成为主会话，其余照旧归档为只读
+                convs[0].primary = True
             for old in convs[1:]:
                 old.archived = True
         for p in self.projects.values():

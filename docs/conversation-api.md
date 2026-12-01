@@ -78,8 +78,9 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | string | 会话 id，下文的 `conv_id` |
-| `kind` | string | `session` 项目会话（另有 `project` 群聊、`dm` 私聊，业务系统一般用不到） |
-| `project_id` | string | 所在项目 |
+| `kind` | string | `session` 项目会话 / `dm` 和一个 Agent 的私聊（见 5.13；另有 `project` 群聊，业务系统一般用不到） |
+| `primary` | boolean | 私聊：是不是这个（用户, Agent）的主会话；项目会话总是 `false` |
+| `project_id` | string? | 所在项目；私聊是 `null` |
 | `agent_id` | string? | 这个会话的默认回答成员：没 @ 任何人的消息交给它；`null` = 没有 |
 | `title` | string | 标题。新会话是 `"新会话"`，第一条消息后按内容自动起 |
 | `owner_id` | string | 会话主人的用户 id |
@@ -501,6 +502,29 @@ sequenceDiagram
 
 - 有 Agent 在跑或还有进行中的委托时不能归档（409）。
 - 只能删除已归档的会话；恢复用 `PATCH {archived: false}`。
+- 另开的私聊会话（5.13）也这样归档、删除；私聊主会话和群聊不能归档、删除，只能清空聊天记录。
+
+### 4.10 和 Agent 私聊，另开会话
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as 业务系统
+    participant M as Matrix
+    B->>M: POST /api/conversations {agent_id}
+    M-->>B: 200 主会话（primary = true；第一次调用时建）
+    B->>M: POST /api/conversations {agent_id, new: true}
+    M-->>B: 200 另开的会话（primary = false，title = "新会话"）
+    B->>M: POST /api/conversations/{conv_id}/messages {text: "帮我看这份合同"}
+    M-->>B: 200 消息（seq）
+    Note over M: 标题按第一条消息自动起；记录、模型会话、工作目录与主会话分开
+    M-->>B: 事件 conversation.updated（title = "帮我看这份合同"）
+    B->>M: PATCH /api/sessions/{conv_id} {archived: true}
+    B->>M: DELETE /api/conversations/{conv_id}
+```
+
+- 每个会话的聊天记录、模型上下文、工作目录都隔离；Agent 的长期记忆在它的私有目录里，所有会话共用：主会话里让它记下的，另开的会话里它读得到。
+- 和助理的主会话就是 `GET /api/me` 的 `home_id`：定时、早报、IM 里的单聊都落在它上面，另开的会话不影响。
 
 ### 4.9 打字机效果（逐字输出）
 
@@ -546,6 +570,7 @@ sequenceDiagram
 | [`POST /api/conversations/{conv_id}/seats/{agent_id}/stop`](#510-post-apiconversationsconv_idseatsagent_idstop终止这一轮) | 终止这一轮 |
 | [`POST /api/conversations/{conv_id}/resume`](#511-post-apiconversationsconv_idresume续接) | 续接 |
 | [`GET /api/events`](#512-get-apievents订阅事件) | 订阅事件 |
+| [`POST /api/conversations`](#513-post-apiconversations打开私聊另开私聊会话取群聊) | 打开私聊、另开私聊会话、取群聊 |
 
 每个接口都可能返回 401（没认出是谁）、404（路径里的 id 不存在或这个用户看不到）、422（字段不对），下面只列各自特有的错误。
 
@@ -603,7 +628,7 @@ curl $MATRIX/api/projects/prj-2ed74cc5/sessions $AUTH
 
 ### 5.3 `PATCH /api/sessions/{conv_id}`：改名、归档、换默认回答成员
 
-**权限**：会话主人。
+**权限**：会话主人。另开的私聊会话（5.13）也用它，但只能改名、归档、恢复（`agent` 不能给）；私聊主会话、群聊不能改。
 
 **请求体**：只给要改的字段。
 
@@ -628,7 +653,9 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AUTH -H "Content-Type: applica
 
 | 状态码 | `detail` | 情况 |
 |---|---|---|
-| 409 | `只有项目会话能改名、归档` | `conv_id` 是群聊或私聊 |
+| 409 | `只有项目会话和另开的私聊会话能改名、归档（私聊主会话随 Agent 存在）` | `conv_id` 是群聊或私聊主会话 |
+| 409 | `私聊会话的对象不能换：要和别的 Agent 聊，开一个和它的私聊` | 另开的私聊会话带了 `agent` |
+| 409 | `这个 Agent 已不能私聊，会话只读` | 恢复私聊会话时，Agent 已删除、不再对他开放或关了私聊 |
 | 409 | `… 不是项目「…」的成员` | `agent` 不在项目里 |
 | 409 | `会话进行中或还有进行中的委托，不能归档` | 有 Agent 在跑，或委托没回来 |
 | 409 | `你已不在这个项目里，会话只读` | 已退出 / 被移出项目的人恢复会话、换默认成员 |
@@ -680,7 +707,7 @@ curl -X DELETE $MATRIX/api/conversations/conv-fdfe42ba $AUTH
 
 | 状态码 | `detail` | 情况 |
 |---|---|---|
-| 409 | `群聊随项目存在、私聊随 Agent 存在，不能删除；可以清空聊天记录` | 会话还没归档（先 `PATCH {archived: true}`） |
+| 409 | `群聊随项目存在、私聊主会话随 Agent 存在，不能删除；可以清空聊天记录（另开的会话先归档再删）` | 会话还没归档（先 `PATCH {archived: true}`） |
 
 ### 5.6 `POST /api/conversations/{conv_id}/messages`：发消息
 
@@ -936,3 +963,51 @@ data: {"seq": 1069, "type": "conversation.updated", "ts": 1795678011.3, "data": 
 - 服务重启后序号从头计：手里的比服务端当前的还大时会从头补发，以会话详情的 `seq` 对齐。
 - `message.delta` 只有逐字输出的 Agent（现在是外部平台 Agent）才有；没有的照常只收到整条回答。打字机的用法见 4.9。
 - 浏览器的 `EventSource` 在服务端关流后会自己重连：收到 `idle` 那条就调 `close()`。
+
+### 5.13 `POST /api/conversations`：打开私聊、另开私聊会话、取群聊
+
+**权限**：
+- 私聊：这个用户能私聊的 Agent，即他自己维护的（所有者或维护人）和公共 Agent。别人的个人 Agent 不能私聊，只能在共享项目里协作。
+- 群聊：项目里的人。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `agent_id` | string | 和 `project_id` 二选一 | 和哪个 Agent 私聊 |
+| `new` | boolean | 否（`false`） | 只对 `agent_id` 有效。`false`：返回这个（用户, Agent）的**主会话**，没有就建，重复调返回同一个；`true`：另开一个私聊会话（还没有主会话时先建好主会话，再另开）；已经有一个还没发过消息、没归档的另开会话时返回那一个，不新建 |
+| `title` | string，≤120 | 否 | 只对另开的私聊会话有效：标题（返回已有的空会话时也改成它）；不给时先是 `"新会话"`，发第一条消息后按内容自动起。主会话的标题是 Agent 的名字 |
+| `project_id` | string | 和 `agent_id` 二选一 | 返回这个项目的群聊（每个项目一个） |
+
+**主会话与另开的会话**
+
+| | 主会话（`primary: true`） | 另开的会话（`primary: false`） |
+|---|---|---|
+| 有几个 | 每个（用户, Agent）一个 | 任意多个 |
+| 聊天记录、模型会话、工作目录 | 各自独立 | 各自独立 |
+| Agent 的长期记忆（私有目录） | 共用 | 共用 |
+| 和助理的：`GET /api/me` 的 `home_id`、定时、早报、IM 里的单聊 | 落在这里 | 不落在这里（照样是助理对话：看得到各项目的进展、能起草；回复、起草不推到 IM） |
+| 改名、归档、删除 | 不能（可以清空聊天记录） | 能（5.3、5.5） |
+
+**响应** 200：会话对象（2.1）：私聊是 `kind: "dm"`、`project_id: null`、`agent_id` 是对方；群聊是 `kind: "project"`。
+
+```bash
+curl -X POST $MATRIX/api/conversations $AUTH -H "Content-Type: application/json" \
+  -d '{"agent_id": "agent-b5b043fe", "new": true}'
+```
+
+```json
+{"id": "conv-7a10c2d4", "kind": "dm", "project_id": null, "agent_id": "agent-b5b043fe", "primary": false,
+ "title": "新会话", "owner_id": "user-05730ea0", "status": "idle", "archived": false, "blocked": false, "resumable": [],
+ "message_count": 0, "last_message": "", "seats": {}, "created_at": 1795680012.4, "updated_at": 1795680012.4}
+```
+
+列出已有的私聊会话：`GET /api/network` 的 `conversations` 里筛 `kind == "dm"`，按 `agent_id` 分组，`primary` 区分主会话。
+
+**错误**
+
+| 状态码 | `detail` | 情况 |
+|---|---|---|
+| 404 | `unknown agent …` | 看不到这个 Agent，或它是别人的个人 Agent |
+| 409 | `… 未开放私聊` | Agent 关了私聊（`chat_enabled: false`）：还没有主会话时建不了，`new: true` 开不了新会话；已有的主会话照样返回（能看记录，发消息时报 `… 未开放直接对话`） |
+| 409 | `群聊需要 project_id，私聊需要 agent_id` | 两个都没给 |
