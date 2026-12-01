@@ -59,6 +59,10 @@ def test_question_carries_reply_to_and_pairs_with_tool_call(tmp_path: Path):
     step = next(e.data["step"] for e in evs if e.type == "run.progress" and e.data["step"].get("tool") == "ask_user_question")
     call = next(e.data for e in evs if e.type == "tool.call" and e.data["tool"] == "ask_user_question")
     assert call["reply_to"] == [m.id] and step["kind"] == "tool"
+    assert call["call_id"] and call["call_id"] == step["call_id"]           # tool.call 与过程里的那一步按 call_id 对上
+    done = next(e.data["step"] for e in evs if e.type == "run.progress" and e.data["step"]["kind"] == "result"
+                and e.data["step"]["call_id"] == step["call_id"])
+    assert done["status"] == "completed"
 
 
 def test_reply_to_hidden_from_those_who_cannot_see_the_conversation(tmp_path: Path):

@@ -7137,7 +7137,7 @@ class Network:
                 on_session(ev["sessionId"])
             elif t == "tool_call":
                 self.bus.emit("tool.call", context=ctx.kind, context_id=ctx.id, reply_to=self._ctx_reply_to(ctx), agent_id=agent.id,
-                              tool=ev.get("tool"), input=_short(ev.get("input"), 160))
+                              call_id=ev.get("callId"), tool=ev.get("tool"), input=_short(ev.get("input"), 160))
             step = _step(ev)
             if step is None:
                 return
