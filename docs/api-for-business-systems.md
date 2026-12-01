@@ -174,7 +174,7 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | `agent_id` | string? | 这个会话的默认回答成员；`null` = 没有 |
 | `title` | string | 标题 |
 | `owner_id` | string | 开会话的用户 id |
-| `status` | string | `idle` 空闲 / `thinking` 有 Agent 在回答 / `waiting` 在等它委托出去的工作 |
+| `status` | string | `idle` 空闲 / `thinking` 有 Agent 在回答 / `waiting` 没有 Agent 在跑，但还有没做完的工作：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮 |
 | `archived` | boolean | 已归档（只读） |
 | `blocked` | boolean | 有 Agent 上一轮失败了、还没接着做 |
 | `message_count` | integer | 这个用户看得到的消息数 |
