@@ -4837,7 +4837,7 @@ class Network:
         changed: list[Conversation] = []
         with self._lock:
             a = self.callable_agent(agent_id, actor)
-            if not a.chat_enabled:
+            if new and not a.chat_enabled:  # 已有的主会话照样打开（看记录，发消息时再拦）；新的会话不开
                 raise NetworkError(f"{a.name} 未开放私聊")
             if self._dm_of(a.id, actor) is None:
                 changed.append(self._ensure_dm(a, actor))

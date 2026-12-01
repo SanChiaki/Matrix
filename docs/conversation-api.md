@@ -1009,5 +1009,5 @@ curl -X POST $MATRIX/api/conversations $AUTH -H "Content-Type: application/json"
 | 状态码 | `detail` | 情况 |
 |---|---|---|
 | 404 | `unknown agent …` | 看不到这个 Agent，或它是别人的个人 Agent |
-| 409 | `… 未开放私聊` | Agent 关了私聊（`chat_enabled: false`）：主会话、另开的会话都开不了 |
+| 409 | `… 未开放私聊` | Agent 关了私聊（`chat_enabled: false`）：还没有主会话时建不了，`new: true` 开不了新会话；已有的主会话照样返回（能看记录，发消息时报 `… 未开放直接对话`） |
 | 409 | `群聊需要 project_id，私聊需要 agent_id` | 两个都没给 |

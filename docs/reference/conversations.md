@@ -35,7 +35,7 @@
 - 群成员随时可以加减（`POST /api/projects/<id>/members`、`DELETE …/members/<agent>`），变动作为 `event` 消息写进群聊，
   之后被唤醒的成员也能看到。移出项目不打断已经接下的任务，只是不能再被 @、被委托。
 - 私聊：每个（用户, Agent）一个主会话（`Conversation.primary`，`Network._dm_of` 只找它：助理对话的 `home_of`、定时、早报、IM 都落在它上面），
-  人可以另开多个私聊会话（`Network.direct_chat(new=True)`；已有一个还没发过消息的另开会话时返回它，Agent 关了私聊时开不了）：
+  人可以另开多个私聊会话（`Network.direct_chat(new=True)`；已有一个还没发过消息的另开会话时返回它，Agent 关了私聊时开不了新会话，已有的主会话照样打开）：
   记录、席位（模型会话）、工作目录（`conversations/<会话 id>/`）各自隔离，
   Agent 的私有目录照常挂（长期记忆，所有对话共用）；和助理另开的会话照样是助理对话（`_is_home`），但 IM 只跟主会话（`ImBridge._home_conv`）。另开的会话标题先是“新会话”，
   第一条消息后按内容起，能改名、归档、恢复、归档后删除（`update_session` → `_update_dm_session`，不能换对象）。

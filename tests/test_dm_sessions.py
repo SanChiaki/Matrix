@@ -62,6 +62,7 @@ def test_no_new_session_when_chat_is_off(tmp_path: Path):
     a.chat_enabled = False
     with pytest.raises(NetworkError, match="未开放私聊"):
         net.direct_chat(a.id, actor=alice, new=True)
+    assert net.direct_chat(a.id, actor=alice).primary                        # 已有的主会话照样打开（看记录）
 
 
 def test_home_schedules_stay_on_primary(tmp_path: Path):
