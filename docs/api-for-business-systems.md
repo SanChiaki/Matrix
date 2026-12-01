@@ -858,7 +858,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 
 #### 事件参考
 
-每条事件的外层（封包）都一样，`data` 随 `type` 而定。下面按类型逐个写：谁收得到、`data` 里有哪些字段。
+每条事件的外层（封包）都一样，`data` 随 `type` 而定。下面先给封包与通用规则，再按类别用表格列出每种事件的含义、谁收得到、`data` 结构和示例，最后是几个复杂字段的详解。
 
 **封包**
 
@@ -869,54 +869,117 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | `ts` | number | 事件发生的时间（Unix 秒） |
 | `data` | object | 随类型而定；已经按“这个用户能看什么”过滤、裁剪过 |
 
-**两条通用规则**
+```json
+{"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conversation_id": "conv-fdfe42ba", "message": {...}}}
+```
+
+**通用规则**
 
 - **对象是推送那一刻的样子**：`data` 里嵌的会话、项目、Agent 对象，是 Matrix 推给这个用户时现取的视图，不是事件发生那一刻的快照（补发的旧事件也是）。要看某个时刻的状态，以对应的 `GET` 接口为准。
 - **只加不改**：新版本可能加新的事件类型、给 `data` 加字段。不认识的类型、字段忽略即可。
-
-**稳定程度**：标“稳定”的是业务系统可以依赖的；标“网页用”的是给 Matrix 自己的网页、审计用的，字段可能随版本变，不建议依赖。
+- **稳定程度**：标“稳定”的是业务系统可以依赖的；标“网页用”的是给 Matrix 自己的网页、审计用的，字段可能随版本变，不建议依赖。
+- 下面表格里的“示例”只写 `data` 部分，省略的字段写作 `…`。
 
 ##### 会话与消息
 
-**`message.added`**（稳定）：对话里多了一条消息。
+| 事件 | 稳定程度 | 含义 | 谁收得到 | `data` 结构 | 示例（`data`） |
+|---|---|---|---|---|---|
+| `message.added` | 稳定 | 对话里多了一条消息（人发的、Agent 的回答、系统说明、成员变动等事件） | 看得到这个对话、也看得到这条消息的人（消息带 `audience` 的只给那几个人，如端侧不在线的排队说明只给 Agent 的所有者） | `conversation_id`：string，哪个对话<br>`message`：消息对象，已按这个用户裁剪（见下方“消息的裁剪”） | `{"conversation_id": "conv-fdfe42ba", "message": {"id": "msg-91f0", "role": "agent", "text": "打车费凭发票和行程单报销……", "agent_id": "agent-b5b043fe", "user_id": null, "mentions": [], "attachments": [], "steps": [], "wake": [], "task_ids": [], "answers": null, "reply_to": ["msg-0b850190"], "stream_id": "st-7c1a90e2", "ts": 1795678011.3}}` |
+| `conversation.updated` | 稳定 | 对话的状态（`idle` / `thinking` / `waiting`）、标题、默认成员、归档、中断变了 | 看得到这个对话的人 | `conversation`：会话对象（摘要），`seats` 只含这个用户能管的 Agent，`resumable` 是他能续接的 | `{"conversation": {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe", "title": "出差的打车费怎么报", "owner_id": "user-05730ea0", "status": "idle", "archived": false, "blocked": false, "resumable": [], "message_count": 4, "last_message": "打车费凭发票……", "seats": {}, "created_at": 1795677856.26, "updated_at": 1795678011.3}}` |
+| `message.delta` | 稳定 | **临时事件**：Agent 正在逐字输出的一段又多了几个字，做打字机效果用 | 同 `run.progress`；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者 | `context` / `context_id`、`agent_id`、`conversation_id`、`stream_id`、`offset`、`text`、`done`、`discarded`（见下方“逐字输出”） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "conversation_id": "conv-fdfe42ba", "stream_id": "st-7c1a90e2", "offset": 6, "text": "和行程单报销，", "done": false, "discarded": false}` |
+| `conversation.deleted` | 稳定 | 对话被删了 | 所有用户（对话已经不在，只带 id，不泄露内容） | `conversation_id`：string | `{"conversation_id": "conv-fdfe42ba"}` |
 
-谁收得到：看得到这个对话、也看得到这条消息的人（消息带 `audience` 的只给那几个人，如端侧不在线的排队说明只给 Agent 的所有者）。
+##### 运行过程
 
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `conversation_id` | string | 哪个对话 |
-| `message` | 消息对象 | 这条消息，已按这个用户裁剪：看不到过程时 `steps`、`wake` 是 `[]`，`task_ids` 只留他看得到的委托 |
+运行事件的 `context` / `context_id` 说明是哪一次执行：`seat` + `<conv_id>/<agent_id>` 是 Agent 在一个对话里的一轮；`task` + `task-…` 是 Agent 执行一个委托。
 
-```json
-{"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {
-  "conversation_id": "conv-fdfe42ba",
-  "message": {"id": "msg-91f0", "role": "agent", "text": "打车费凭发票和行程单报销……", "agent_id": "agent-b5b043fe",
-              "user_id": null, "mentions": [], "attachments": [], "steps": [], "wake": [], "task_ids": [],
-              "answers": null, "reply_to": ["msg-0b850190"], "ts": 1795678011.3}}}
-```
+| 事件 | 稳定程度 | 含义 | 谁收得到 | `data` 结构 | 示例（`data`） |
+|---|---|---|---|---|---|
+| `run.progress` | 稳定 | Agent 跑了一步：说了一段话、开始调一个工具、一次调用结束 | 看得到这个对话的人（群聊是项目的全部参与者，项目会话是开会话的人）；委托里执行方的过程也一样，跟着委托所在的对话走。中途的话（`text` 一步）同 `message.delta` 的限制 | `context`、`context_id`、`agent_id`、`conversation_id`（委托是委托链起点的对话）<br>`step`：这一步（见下方“过程的一步”） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-25b39643", "agent_id": "agent-25b39643", "conversation_id": "conv-fdfe42ba", "step": {"kind": "tool", "call_id": "call-1", "tool": "read_file", "brief": "attachments/invoice.pdf", "status": "running", "ts": 1795678004.9}}` |
+| `run.stopping` | 网页用 | 有人终止了这一轮，正在停 | 同 `run.progress` | `context`、`context_id`、`agent_id` | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe"}` |
+| `runtime.invoke` | 网页用 | 一轮开始调运行时 | 只给 Agent 的所有者（公共 Agent 是这一轮的调用方；委托里是执行方的所有者），下同 | `context`、`context_id`、`agent_id`、`resumed`（是否续接已有会话）、`authority`（这一轮的有效权限）、`network_tools`（有没有网络工具）、`model` | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "resumed": true, "authority": ["files.read"], "network_tools": true, "model": "deepseek-chat"}` |
+| `tool.call` | 网页用 | 调了一个工具（带原始参数，所以只给所有者；别人用 `run.progress`） | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`tool`、`input`（原始参数的前 160 字符） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "tool": "read_file", "input": "{\"path\": \"attachments/invoice.pdf\"}"}` |
+| `run.retry` | 网页用 | 这一轮出错，网络自动重试一次 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`error_class`、`error`（≤300） | `{"context": "task", "context_id": "task-5f2a", "agent_id": "agent-25b39643", "error_class": "timeout", "error": "模型响应超时"}` |
+| `skills.shadowed` | 网页用 | 同名技能被更高一层的盖住了 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`skills: [{name, from, by}]` | `{"context": "seat", "context_id": "…", "agent_id": "agent-b5b043fe", "skills": [{"name": "报销流程", "from": "我的", "by": "项目"}]}` |
+| `connector.suggested` | 网页用 | Agent 提醒所有者去授权一个连接器 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`connector` | `{"context": "seat", "context_id": "…", "agent_id": "agent-b5b043fe", "connector": "finance"}` |
+| `authority.violation` | 网页用 | 越权调用被拦下并留痕 | 只给 Agent 的所有者 | `agent_id`、`detail`，加 `context` + `context_id` 或 `task_id` | `{"task_id": "task-5f2a", "agent_id": "agent-25b39643", "detail": "调用了没有授予的 web_search"}` |
+| `approval.refused` | 网页用 | 公共 Agent 申请工作区外溢，直接拒绝 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`reason` | `{"context": "seat", "context_id": "…", "agent_id": "agent-pub01", "reason": "公共 Agent 不外溢"}` |
+| `home.conflict` | 网页用 | 私有目录写回时冲突，另存了副本 | 只给 Agent 的所有者 | `agent_id`、`context_id`、`files` | `{"agent_id": "agent-b5b043fe", "context_id": "…", "files": ["notes/客户A.md"]}` |
+| `file.fetched` | 网页用 | Agent 用 `fetch_file` 取了一个外部文件 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`source`、`name`、`size`、`cached`、`service`、`credential`（来源的凭证方式，不需要凭证时 `null`） | `{"context": "seat", "context_id": "…", "agent_id": "agent-b5b043fe", "source": "corp-drive", "name": "合同.pdf", "size": 182044, "cached": false, "service": null, "credential": "secret"}` |
+| `remote.file` | 网页用 | 外部平台报的文件处理结果 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`outcome`、`via`、`service`、`note`（≤200） | `{"context": "seat", "context_id": "…", "agent_id": "agent-rmt01", "outcome": "skipped", "via": "scan", "note": "文件太大"}` |
+| `gateway.budget` | 网页用 | 出口网关的出网预算用完 | 只给 Agent 的所有者 | `agent_id`、`context_id` | `{"agent_id": "agent-b5b043fe", "context_id": "conv-fdfe42ba/agent-b5b043fe"}` |
 
-**`conversation.updated`**（稳定）：对话的状态、标题、默认成员、归档变了。
+##### 委托与知识
 
-谁收得到：看得到这个对话的人。
+| 事件 | 稳定程度 | 含义 | 谁收得到 | `data` 结构 | 示例（`data`） |
+|---|---|---|---|---|---|
+| `task.created` / `task.updated` | 稳定 | 委托建了、换了状态（交付、验收、退回、失败、续接） | 看得到委托所在对话（委托链起点的对话）的人，此外委托两端 Agent 的所有者 | `task`：委托摘要（见下方“委托摘要”） | `{"task": {"id": "task-5f2a", "conversation_id": "conv-fdfe42ba", "project_id": "prj-2ed74cc5", "delegator_id": "agent-b5b043fe", "delegatee_id": "agent-25b39643", "parent_task_id": null, "depth": 1, "delegation": {"mission": "核对这张发票", "expected_outcome": "能不能报", …}, "status": "in_review", "summary": "发票有效，可以报", "error": null, "owners": ["user-64f8ac13"], "created_at": 1795678003.1, "delivered_at": 1795678009.8, …}}` |
+| `knowledge.shared` | 网页用 | 一个 Agent 把知识共享给另一个 | 随委托共享时，看得到那个委托的人；在对话里直接共享时同 `run.progress` | `task_id`（`null` = 在对话里直接共享）、`context_id`（对话里共享时：哪个席位）、`from_agent` / `to_agent`、`keys`、`denied`（没共享成的） | `{"task_id": "task-5f2a", "from_agent": "agent-b5b043fe", "to_agent": "agent-25b39643", "keys": ["差旅标准"], "denied": []}` |
 
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `conversation` | 会话对象（摘要） | 这个对话；`status` 是 `idle` / `thinking` / `waiting`；`seats` 只含这个用户能管的 Agent |
+##### 提问、审批与确认
 
-```json
-{"seq": 1069, "type": "conversation.updated", "ts": 1795678011.3, "data": {
-  "conversation": {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe",
-                   "title": "出差的打车费怎么报", "owner_id": "user-05730ea0", "status": "idle", "archived": false,
-                   "blocked": false, "resumable": [], "message_count": 4, "last_message": "打车费凭发票……", "seats": {},
-                   "created_at": 1795677856.26, "updated_at": 1795678011.3}}}
-```
+| 事件 | 稳定程度 | 含义 | 谁收得到 | `data` 结构 | 示例（`data`） |
+|---|---|---|---|---|---|
+| `question.updated` | 稳定 | Agent 提了问题，或问题已回答、作废、转给了别人 | 问题交给的那个人，和提问 Agent 的所有者 | `question`：提问对象（见“提问对象”），另有 `target_agent_name`（委托里先问委托方 Agent 时是它的名字） | `{"question": {"id": "q-3a91", "agent_id": "agent-b5b043fe", "agent_name": "报销助手", "owner_id": "user-64f8ac13", "conversation_id": "conv-fdfe42ba", "project_id": "prj-2ed74cc5", "target_user_id": "user-05730ea0", "target_agent_id": null, "target_agent_name": null, "status": "pending", "items": [{"id": "trip", "question": "报哪一次出差？", "options": [{"label": "北京"}, {"label": "上海"}], "multi_select": false}], "answers": [], "created_at": 1795678100.5, "answered_at": null}}` |
+| `approval.updated` | 网页用 | 端侧 Agent 申请工作区外溢、连接器写操作要确认等，审批建了或有了结果 | 审批的决定人（Agent 的所有者，或连接器的授权人） | `approval`：`{id, kind, agent_id, owner_id, conversation_id, context_id, tool, reason, args, status, note, created_at, decided_at, …}`；`status` 是 `pending` / `approved` / `rejected` | `{"approval": {"id": "appr-77c0", "kind": "connector", "agent_id": "agent-b5b043fe", "owner_id": "user-64f8ac13", "conversation_id": "conv-fdfe42ba", "tool": "create_invoice", "reason": "…让 报销助手 用你的「财务」（create_invoice）", "status": "pending", "created_at": 1795678120.0, "decided_at": null, …}}` |
+| `held.updated` | 网页用 | 一条回复或交付用到了别处的资料，等所有者确认；或已经确认 / 重写 | 只有那个所有者（会话里的其他人看到的是一条 `role: event`、带 `held_id` 的 `message.added`） | `user_id`：所有者<br>`held`：`{id, kind: reply / delivery, agent_id, agent_name, project_id, project_name, conversation_id, text, sources, source_names, audience, audience_emails, status, created_at, decided_at}` | `{"user_id": "user-64f8ac13", "held": {"id": "held-1b2c", "kind": "reply", "agent_id": "agent-b5b043fe", "text": "底线是 50 万", "source_names": ["「Q」"], "audience_emails": ["bob@x.io"], "status": "pending", …}}` |
+| `proposal.updated` | 网页用 | Agent 提议新建成员、改纲要、加技能或插件，提议建了或有了结果 | 审核提议的人 | `proposal`：`{id, kind, proposer_id, conversation_id, project_id, name, description, reason, status, note, created_at, decided_at, …}` | `{"proposal": {"id": "prop-9e01", "kind": "member", "proposer_id": "agent-b5b043fe", "project_id": "prj-2ed74cc5", "name": "税务顾问", "reason": "需要查进项税", "status": "pending", …}}` |
+| `request.updated` | 网页用 | 看板上的用户任务（人交代的有交付目标的事）建了、交付了、验收了 | 下发的人和接任务的 Agent 的所有者 | `conversation_id`：在哪个对话里下发的<br>`request`：用户任务卡片 `{id, title, expected_outcome, status, summary, agent_id, requester_id, message_id, task_ids, delegations, project_id, revisions, feedback, created_at, delivered_at, finished_at, …}`；`task_ids` 只含这个用户看得到的委托。完整字段见 [task-tracking-api.md](task-tracking-api.md) 3.1 | `{"conversation_id": "conv-fdfe42ba", "request": {"id": "req-4d10", "title": "整理 11 月差旅报销", "status": "delivered", "agent_id": "agent-b5b043fe", "requester_id": "user-05730ea0", "task_ids": ["task-5f2a"], …}}` |
 
-**`message.delta`**（稳定）：Agent 正在逐字输出的一段又多了几个字，做打字机效果用。
+##### 项目与参与者
 
-这是**临时事件**：不进事件序列（`seq` 是 `null`，SSE 里没有 `id:` 行，不影响 `Last-Event-ID` 续接）、不落库、不能补发。
-断线期间的就丢了，重连后以会话详情的 `typing` 补上；一段说完以后，内容照常出现在过程（`run.progress` 的 `text` 一步）和回复（`message.added`）里，**以它们为准**。
+| 事件 | 稳定程度 | 含义 | 谁收得到 | `data` 结构 | 示例（`data`） |
+|---|---|---|---|---|---|
+| `project.updated` | 稳定 | 项目的名字、成员、默认回答成员、参与者、档案变了 | 项目的主持人和参与者 | `project`：推送那一刻的项目对象；另有 `is_host`、`host_email`；`invited` 只有主持人拿得到 | `{"project": {"id": "prj-2ed74cc5", "name": "差旅报销", "members": ["agent-b5b043fe"], "default_agent": "agent-b5b043fe", "participants": ["user-05730ea0"], "is_host": false, "host_email": "alice@x.io", …}}` |
+| `project.invited` | 稳定 | 这个人被邀请进一个项目 | 被邀请的那个人 | `project_id`、`user_id`（被邀请的人）、`invitation: {project_id, name, description, host}`（`host` 是主持人邮箱；接受之前不给群聊和档案） | `{"project_id": "prj-2ed74cc5", "user_id": "user-05730ea0", "invitation": {"project_id": "prj-2ed74cc5", "name": "差旅报销", "description": "", "host": "alice@x.io"}}` |
+| `project.left` | 稳定 | 有人退出或被移出项目 | 离开的那个人，和项目里还在的人 | `project_id`、`user_id`（离开的人；是这个用户自己时，把这个项目从界面上去掉） | `{"project_id": "prj-2ed74cc5", "user_id": "user-05730ea0"}` |
+| `project.deleted` | 稳定 | 项目被删了 | 所有用户（只带 id） | `project_id` | `{"project_id": "prj-2ed74cc5"}` |
+| `plugin.records` | 网页用 | 项目插件的记录变了 | 项目里的人 | `project_id`、`plugin`、`table`（哪张表；`null` = 不止一张） | `{"project_id": "prj-2ed74cc5", "plugin": "sales-pipeline", "table": "deals"}` |
+| `plugin.violation` | 网页用 | 插件页面越权操作被拦下 | 触发它的那个人 | `project_id`、`plugin`、`op`、`user_id` | `{"project_id": "prj-2ed74cc5", "plugin": "sales-pipeline", "op": "context", "user_id": "user-05730ea0"}` |
+| `release.updated` | 网页用 | 对外页面（发布物）有新版本、读者变了、撤回 | 看得到这个发布物的人 | `release_id`（只给 id，看得到的人自己去取） | `{"release_id": "rel-0c3d"}` |
 
-谁收得到：同 `run.progress`（看得到这个对话里过程的人）；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者——它就是还没确认的回复正文。`run.progress` 里中途的话（`text` 一步）同样处理，工具名与摘要照常推。
+##### Agent 与设备
+
+| 事件 | 稳定程度 | 含义 | 谁收得到 | `data` 结构 | 示例（`data`） |
+|---|---|---|---|---|---|
+| `agent.updated` | 稳定 | Agent 的资料、权限、状态（`idle` / `busy`）变了 | 能用它的人（所有者、维护人；公共 Agent 是所有人），和与它同在一个项目里的人（只给名片） | `agent`：推送那一刻的 Agent 对象 | `{"agent": {"id": "agent-b5b043fe", "name": "报销助手", "status": "busy", "owner_id": "user-64f8ac13", …}}` |
+| `agent.deleted` | 稳定 | Agent 被删了 | 所有用户（Agent 已经不在，只带 id） | `agent_id` | `{"agent_id": "agent-b5b043fe"}` |
+| `public.updated` | 网页用 | 公共 Agent 的申请、批准、撤回有变化 | 它的所有者和维护人 | `agent_id` | `{"agent_id": "agent-pub01"}` |
+| `device.connected` | 稳定 | 这个用户的一台设备连上了 | 设备的所有者 | `device_id`、`runtime`（设备上连接器报告的运行时名字） | `{"device_id": "dev-3f9a", "runtime": "matrix-connect"}` |
+| `device.disconnected` | 稳定 | 这个用户的一台设备断开了 | 设备的所有者 | `device_id` | `{"device_id": "dev-3f9a"}` |
+| `remote.upload_failed` | 网页用 | 外部平台 Agent 往平台传文件失败 | 这个 Agent 的所有者和维护人 | `agent_id`、`platform`、`error`（错误类型名，不带原文） | `{"agent_id": "agent-rmt01", "platform": "corp", "error": "TimeoutError"}` |
+| `remote.delete_failed` | 网页用 | 删平台上的文件副本失败 | 同上 | `agent_id`、`platform`、`error` | `{"agent_id": "agent-rmt01", "platform": "corp", "error": "HTTPError"}` |
+| `remote.files_fallback` | 网页用 | 驱动不支持平台配的传文件方式（`mode`：`upload` / `url`），改让平台自己来取 | 同上 | `agent_id`、`platform`、`mode` | `{"agent_id": "agent-rmt01", "platform": "corp", "mode": "upload"}` |
+| `remote.refused` | 网页用 | 平台用陌生会话（不是 Matrix 发起的，或那一轮已经结束）回调，被拒 | 同上 | `agent_id`、`reason` | `{"agent_id": "agent-rmt01", "reason": "unknown_session"}` |
+
+##### 只给本人的
+
+带 `user_id`，只推给那个用户本人，都是**网页用**。
+
+| 事件 | 含义 | `data` 结构 | 示例（`data`） |
+|---|---|---|---|
+| `draft.updated` | 助理起草了一条要发进项目的消息，或已发出 / 丢弃 | `user_id`、`draft: {id, agent_id, project_id, project_name, text, status, message_id, …}` | `{"user_id": "user-05730ea0", "draft": {"id": "draft-2a", "project_name": "差旅报销", "text": "@报销助手 帮我报 11 月的打车费", "status": "pending", …}}` |
+| `schedule.updated` | 他的定时建了、改了、删了 | `user_id`、`schedule: {id, title, instruction, cron, at, enabled, agent_name, when, …}`（删掉时是 `{id, deleted: true}`） | `{"user_id": "user-05730ea0", "schedule": {"id": "sch-01", "title": "早报", "cron": "0 9 * * 1-5", "enabled": true, …}}` |
+| `skills.updated` | 他的个人技能变了 | `user_id` | `{"user_id": "user-05730ea0"}` |
+| `connection.updated` | 他的连接器授权变了 | `user_id`、`connection_id` | `{"user_id": "user-05730ea0", "connection_id": "conn-7d"}` |
+| `im.updated` | 他的 IM 机器人或绑定变了 | `user_id`、`channel_id` | `{"user_id": "user-05730ea0", "channel_id": "ch-wecom"}` |
+| `plugin.submission` | 他的插件上架申请有变化 | `user_id`、`submission_id` | `{"user_id": "user-05730ea0", "submission_id": "sub-11"}` |
+
+##### 全站的
+
+不带范围，推给所有用户，都是**网页用**。
+
+| 事件 | 含义 | `data` 结构 | 示例（`data`） |
+|---|---|---|---|
+| `models.updated` | 管理员改了预置模型目录 | 无 | `{}` |
+| `plugin.catalog` | 部署方插件目录变了 | 无 | `{}` |
+| `blueprint.updated` | 模板发布、更新、撤回 | `blueprint_id` | `{"blueprint_id": "bp-expense"}` |
+
+##### 字段详解
+
+**消息的裁剪**（`message.added` 的 `message`）：消息对象的字段见“消息对象”。推给每个用户之前已经裁剪：看不到过程时 `steps`、`wake` 是 `[]`；`task_ids` 只留他看得到的委托；`audience`、`private_to` 不推。
+
+**逐字输出**（`message.delta` 的 `data`）：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -929,90 +992,18 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | `done` | boolean | 这一段说完了：之后这段内容在过程或回复里，客户端把打字中的那段去掉 |
 | `discarded` | boolean | 这一轮失败了：打字中的那段不会成为回复，去掉 |
 
-```json
-{"seq": null, "type": "message.delta", "ts": 1795678005.2, "data": {
-  "context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe",
-  "conversation_id": "conv-fdfe42ba", "stream_id": "st-7c1a90e2", "offset": 6, "text": "和行程单报销，",
-  "done": false, "discarded": false}}
-```
-
+`message.delta` 不进事件序列（`seq` 是 `null`，SSE 里没有 `id:` 行，不影响 `Last-Event-ID` 续接）、不落库、不能补发。断线期间的就丢了，重连后以会话详情的 `typing` 补上；一段说完以后，内容照常出现在过程（`run.progress` 的 `text` 一步）和回复（`message.added`）里，**以它们为准**。
 哪些 Agent 有逐字输出：外部平台 Agent（平台推 `delta` 的）。云侧与端侧 dsh、端侧 Claude Code、Codex 驱动现在只报整段，没有 `message.delta`，回复照常整条到。
 
-**`conversation.deleted`**（稳定）：对话被删了。
+**过程的一步**（`run.progress` 的 `step`）：
 
-谁收得到：所有用户（对话已经不在，只带 id，不泄露内容）。
+| `step.kind` | 其余字段 | 说明 | 示例 |
+|---|---|---|---|
+| `text` | `text`（≤2000）、`ts` | 中途说的话 | `{"kind": "text", "text": "先看一下发票抬头", "ts": 1795678004.1}` |
+| `tool` | `call_id`、`tool`、`brief`（≤120）、`status: "running"`、`ts` | 开始调一个工具；`brief` 是一行输入摘要 | `{"kind": "tool", "call_id": "call-1", "tool": "read_file", "brief": "attachments/invoice.pdf", "status": "running", "ts": 1795678004.9}` |
+| `result` | `call_id`、`status`（`completed` / `failed`） | 那次调用结束：按 `call_id` 更新上一条 `tool` 的状态；**没有工具输出** | `{"kind": "result", "call_id": "call-1", "status": "completed"}` |
 
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `conversation_id` | string | 被删的对话 |
-
-##### 运行过程
-
-运行事件的 `context` / `context_id` 说明是哪一次执行：
-
-| `context` | `context_id` | 是什么 |
-|---|---|---|
-| `seat` | `<conv_id>/<agent_id>` | Agent 在一个对话里的一轮 |
-| `task` | `task-…` | Agent 执行一个委托 |
-
-**`run.progress`**（稳定）：Agent 跑了一步。
-
-谁收得到：看得到这个对话的人（群聊是项目的全部参与者，项目会话是开会话的人）；`context: task`（委托里执行方的过程）也一样，跟着委托所在的对话走。
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `context` | string | `seat` / `task` |
-| `context_id` | string | 见上 |
-| `agent_id` | string | 哪个 Agent |
-| `conversation_id` | string | 所在对话（委托是委托链起点的对话） |
-| `step` | object | 这一步，见下 |
-
-`step` 的三种形状：
-
-| `step.kind` | 其余字段 | 说明 |
-|---|---|---|
-| `text` | `text`（≤2000）、`ts` | 中途说的话 |
-| `tool` | `call_id`、`tool`、`brief`（≤120）、`status: "running"`、`ts` | 开始调一个工具；`brief` 是一行输入摘要 |
-| `result` | `call_id`、`status`（`completed` / `failed`） | 那次调用结束：按 `call_id` 更新上一条 `tool` 的状态；**没有工具输出** |
-
-```json
-{"seq": 1063, "type": "run.progress", "ts": 1795678004.9, "data": {
-  "context": "seat", "context_id": "conv-fdfe42ba/agent-25b39643", "agent_id": "agent-25b39643",
-  "conversation_id": "conv-fdfe42ba",
-  "step": {"kind": "tool", "call_id": "call-1", "tool": "read_file", "brief": "attachments/invoice.pdf",
-           "status": "running", "ts": 1795678004.9}}}
-```
-
-`run.stopping`（网页用）：有人终止了这一轮，正在停。`data`：`context`、`context_id`、`agent_id`。谁收得到：同 `run.progress`。
-
-以下运行事件都是**网页用**，带原始工具参数、这一轮的权限与模型、错误原文等运行细节，**只给 Agent 的所有者**
-（公共 Agent 是这一轮的调用方；委托里是执行方的所有者）：
-
-| `type` | `data` 字段 | 什么时候 |
-|---|---|---|
-| `runtime.invoke` | `context`、`context_id`、`agent_id`、`resumed`（是否续接已有会话）、`authority`（这一轮的有效权限）、`network_tools`（有没有网络工具）、`model` | 一轮开始调运行时 |
-| `tool.call` | `context`、`context_id`、`agent_id`、`tool`、`input`（原始参数的前 160 字符） | 调了一个工具（带原始参数，所以只给所有者；别人用 `run.progress`） |
-| `run.retry` | `context`、`context_id`、`agent_id`、`error_class`、`error`（≤300） | 这一轮出错，网络自动重试一次 |
-| `skills.shadowed` | `context`、`context_id`、`agent_id`、`skills: [{name, from, by}]` | 同名技能被更高一层的盖住了 |
-| `connector.suggested` | `context`、`context_id`、`agent_id`、`connector` | Agent 提醒所有者去授权一个连接器 |
-| `authority.violation` | `agent_id`、`detail`，加 `context` + `context_id` 或 `task_id` | 越权调用被拦下并留痕 |
-| `approval.refused` | `context`、`context_id`、`agent_id`、`reason` | 公共 Agent 申请工作区外溢，直接拒绝 |
-| `home.conflict` | `agent_id`、`context_id`、`files` | 私有目录写回时冲突，另存了副本 |
-| `file.fetched` | `context`、`context_id`、`agent_id`、`source`、`name`、`size`、`cached`、`service`、`credential` | Agent 用 `fetch_file` 取了一个外部文件 |
-| `remote.file` | `context`、`context_id`、`agent_id`、`outcome`、`via`、`service`、`note`（≤200） | 外部平台报的文件处理结果 |
-| `gateway.budget` | `agent_id`、`context_id` | 出口网关的出网预算用完 |
-
-##### 委托与知识
-
-**`task.created` / `task.updated`**（稳定）：委托建了、换了状态（交付、验收、退回、失败、续接）。
-
-谁收得到：看得到委托所在对话（委托链起点的对话）的人：群聊是项目的全部参与者，项目会话是开会话的人；此外委托两端 Agent 的所有者。
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `task` | 委托摘要 | 见下 |
-
-委托摘要里业务系统用得到的字段：
+**委托摘要**（`task.created` / `task.updated` 的 `task`）里业务系统用得到的字段：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -1033,165 +1024,6 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | `created_at` / `delivered_at` / `finished_at` | number? | 时间 |
 
 摘要里还有一些给网页用的字段（会话 id、推送指纹等），忽略即可。交付全文、证据看 `GET /api/tasks/{task_id}`（同样跟着委托所在的对话走）。
-
-**`knowledge.shared`**（网页用）：一个 Agent 把知识共享给另一个。
-
-谁收得到：随委托共享时，看得到那个委托的人；在对话里直接共享时，共享方 Agent 的所有者。
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `task_id` | string? | 随哪个委托共享（`null` = 在对话里直接共享） |
-| `context_id` | string | 对话里共享时：哪个席位 |
-| `from_agent` / `to_agent` | string | 谁给谁 |
-| `keys` | string[] | 共享了哪些知识 |
-| `denied` | string[] | 没共享成的（看不到的知识） |
-
-##### 提问、审批与确认
-
-**`question.updated`**（稳定）：Agent 提了问题，或问题已回答、作废、转给了别人。
-
-谁收得到：问题交给的那个人，和提问 Agent 的所有者。
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `question` | 提问对象 | 见“提问对象”；另有 `target_agent_name`（委托里先问委托方 Agent 时是它的名字） |
-
-```json
-{"seq": 1102, "type": "question.updated", "ts": 1795678100.5, "data": {
-  "question": {"id": "q-3a91", "agent_id": "agent-b5b043fe", "agent_name": "报销助手", "owner_id": "user-64f8ac13",
-               "conversation_id": "conv-fdfe42ba", "project_id": "prj-2ed74cc5", "target_user_id": "user-05730ea0",
-               "target_agent_id": null, "target_agent_name": null, "status": "pending",
-               "items": [{"id": "trip", "question": "报哪一次出差？", "options": [{"label": "北京"}, {"label": "上海"}],
-                          "multi_select": false}],
-               "answers": [], "created_at": 1795678100.5, "answered_at": null}}}
-```
-
-**`approval.updated`**（网页用）：端侧 Agent 申请工作区外溢、连接器写操作要确认等，审批建了或有了结果。
-
-谁收得到：审批的决定人（Agent 的所有者，或连接器的授权人）。
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `approval` | object | `{id, kind, agent_id, owner_id, conversation_id, context_id, tool, reason, args, status, note, created_at, decided_at, …}`；`status` 是 `pending` / `approved` / `rejected` |
-
-**`held.updated`**（网页用）：一条回复或交付用到了别处的资料，等所有者确认；或已经确认 / 重写。
-
-谁收得到：只有那个所有者。
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `user_id` | string | 所有者 |
-| `held` | object | `{id, kind: reply / delivery, agent_id, agent_name, project_id, project_name, conversation_id, text, sources, source_names, audience, audience_emails, status, created_at, decided_at}` |
-
-会话里的其他人看到的是一条 `role: event`、带 `held_id` 的 `message.added`（“X 的回复要先给它的所有者确认”）。
-
-**`proposal.updated`**（网页用）：Agent 提议新建成员、改纲要、加技能或插件，提议建了或有了结果。
-
-谁收得到：审核提议的人。
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `proposal` | object | `{id, kind, proposer_id, conversation_id, project_id, name, description, reason, status, note, created_at, decided_at, …}` |
-
-**`request.updated`**（网页用）：看板上的用户任务（人交代的有交付目标的事）建了、交付了、验收了。
-
-谁收得到：下发的人和接任务的 Agent 的所有者。
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `conversation_id` | string | 在哪个对话里下发的 |
-| `request` | object | 用户任务卡片：`{id, title, expected_outcome, status, summary, agent_id, requester_id, message_id, task_ids, delegations, project_id, revisions, feedback, created_at, delivered_at, finished_at, …}`；`task_ids` 只含这个用户看得到的委托。完整字段见 [task-tracking-api.md](task-tracking-api.md) 3.1 |
-
-##### 项目与参与者
-
-**`project.updated`**（稳定）：项目的名字、成员、默认回答成员、参与者、档案变了。
-
-谁收得到：项目的主持人和参与者。
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `project` | 项目对象 | 推送那一刻的项目；另有 `is_host`、`host_email`；`invited` 只有主持人拿得到 |
-
-**`project.invited`**（稳定）：这个人被邀请进一个项目。
-
-谁收得到：被邀请的那个人。
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `project_id` | string | 项目 |
-| `user_id` | string | 被邀请的人 |
-| `invitation` | object | `{project_id, name, description, host}`（`host` 是主持人邮箱）；接受之前不给群聊和档案 |
-
-**`project.left`**（稳定）：有人退出或被移出项目。
-
-谁收得到：离开的那个人，和项目里还在的人。
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `project_id` | string | 项目 |
-| `user_id` | string | 离开的人；是这个用户自己时，把这个项目从界面上去掉 |
-
-**`project.deleted`**（稳定）：项目被删了。
-
-谁收得到：所有用户（只带 id）。
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `project_id` | string | 被删的项目 |
-
-**`plugin.records`**（网页用）：项目插件的记录变了。谁收得到：项目里的人。`data`：`project_id`、`plugin`、`table`（哪张表；`null` = 不止一张）。
-
-**`plugin.violation`**（网页用）：插件页面越权操作被拦下。谁收得到：触发它的那个人。`data`：`project_id`、`plugin`、`op`、`user_id`。
-
-**`release.updated`**（网页用）：对外页面（发布物）有新版本、读者变了、撤回。谁收得到：看得到这个发布物的人。`data`：`release_id`（只给 id，看得到的人自己去取）。
-
-##### Agent 与设备
-
-**`agent.updated`**（稳定）：Agent 的资料、权限、状态（`idle` / `busy`）变了。
-
-谁收得到：能用它的人（所有者、维护人；公共 Agent 是所有人），和与它同在一个项目里的人（只给名片）。
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `agent` | Agent 对象 | 推送那一刻的 Agent |
-
-**`agent.deleted`**（稳定）：Agent 被删了。谁收得到：所有用户（Agent 已经不在，只带 id）。`data`：`agent_id`。
-
-**`public.updated`**（网页用）：公共 Agent 的申请、批准、撤回有变化。谁收得到：它的所有者和维护人。`data`：`agent_id`。
-
-**`device.connected`**（稳定）：这个用户的一台设备连上了。谁收得到：设备的所有者。
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `device_id` | string | 设备 |
-| `runtime` | string | 设备上连接器报告的运行时名字 |
-
-**`device.disconnected`**（稳定）：这个用户的一台设备断开了。谁收得到：设备的所有者。`data`：`device_id`。
-
-**`remote.upload_failed` / `remote.delete_failed` / `remote.files_fallback` / `remote.refused`**（网页用）：外部平台 Agent 传文件失败、删平台副本失败、文件改用别的方式交、陌生会话的回调被拒。谁收得到：这个 Agent 的所有者和维护人。`data`：`agent_id`、`platform`，以及 `error`（错误类型名，不带原文）/ `mode` / `reason`。
-
-##### 只给本人的
-
-下面这些带 `user_id`，只推给那个用户本人，都是**网页用**：
-
-| `type` | `data` 字段 | 什么时候 |
-|---|---|---|
-| `draft.updated` | `user_id`、`draft: {id, agent_id, project_id, project_name, text, status, message_id, …}` | 助理起草了一条要发进项目的消息，或已发出 / 丢弃 |
-| `schedule.updated` | `user_id`、`schedule: {id, title, instruction, cron, at, enabled, agent_name, when, …}`（删掉时是 `{id, deleted: true}`） | 他的定时建了、改了、删了 |
-| `skills.updated` | `user_id` | 他的个人技能变了 |
-| `connection.updated` | `user_id`、`connection_id` | 他的连接器授权变了 |
-| `im.updated` | `user_id`、`channel_id` | 他的 IM 机器人或绑定变了 |
-| `plugin.submission` | `user_id`、`submission_id` | 他的插件上架申请有变化 |
-
-##### 全站的
-
-下面这些不带范围，推给所有用户，都是**网页用**：
-
-| `type` | `data` 字段 | 什么时候 |
-|---|---|---|
-| `models.updated` | 无 | 管理员改了预置模型目录 |
-| `plugin.catalog` | 无 | 部署方插件目录变了 |
-| `blueprint.updated` | `blueprint_id` | 模板发布、更新、撤回 |
 
 ### 8. 设备（端侧连接器）
 
