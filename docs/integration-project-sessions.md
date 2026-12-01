@@ -159,8 +159,9 @@ data: {"seq": 132, "type": "message.added", "ts": 1795677856.27,
 - 对得上问题的回答：`message.role == "agent"` 且 `message.reply_to` 里有发消息返回的 `id`（委托回来的汇总也带着）。
 - 会话里 Agent 的每一步（`run.progress`：工具名与输入摘要、中途的话）也在流里，可以拿来显示“正在做什么”。
 - `message.added` 且 `message.role == "agent"`：Agent 的回答（一轮结束时整条到）。会逐字输出的 Agent 另外推 `message.delta`（`seq` 为 `null`，做打字机效果用，见 [conversation-api.md](conversation-api.md) 4.9）。
-- `conversation.updated`：`conversation.status` 是 `thinking`（在回答）/ `waiting`（在等它委托出去的工作）/ `idle`（这一轮结束）。
-- 断了重连时带 `since=<最后收到的 seq>`；也可以先 `GET /api/conversations/{conv_id}`（返回里有 `seq`），再用它的 `seq` 接着收。
+- `conversation.updated`：`conversation.status` 是 `thinking`（在回答）/ `waiting`（还有没做完的工作，如委托还没回来）/ `idle`（这一轮结束）。
+- 断了重连时带 `since=<最后收到的那条正式事件的 seq>`：`message.delta` 的 `seq` 是 `null`、不能补发，不要拿它当续接点；
+  也可以先 `GET /api/conversations/{conv_id}`（返回里有 `seq`），再用它的 `seq` 接着收。
 - 不想维持长连接：发完消息后每隔一两秒 `GET /api/conversations/{conv_id}`，直到 `status` 回到 `idle`，取新增的消息。
 
 ### 4. 发消息（替用户）
@@ -272,7 +273,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AS_USER $J -d '{"archived": tr
 | 原功能 | 原接口 | 新功能 | 新接口 | 区别 |
 |---|---|---|---|---|
 | 看服务名片（名称、说明） | `GET /svc/agents/{service}` | 看项目：成员、默认 Agent | `GET /api/projects/{project_id}`（读者） | 无 |
-| 调用服务：发一条消息，同一次请求 SSE 流式等到做完 | `POST /svc/agents/{service}/chat` `{message, session_id?}` | 第一次开项目会话；之后在会话里发消息；回答从事件流收 | `POST /api/projects/{project_id}/sessions`（读者，返回 `conv_id`）、`POST /api/conversations/{conv_id}/messages` `{text}`、`GET /api/events`（读者） | 发消息立即返回，不等回答；回答一轮结束时整条到（`message.added`），不是逐字流式；收回答用 `GET /api/events?conversation=<conv_id>&since=<发消息返回的 seq>&until=idle`，做完关流 |
+| 调用服务：发一条消息，同一次请求 SSE 流式等到做完 | `POST /svc/agents/{service}/chat` `{message, session_id?}` | 第一次开项目会话；之后在会话里发消息；回答从事件流收 | `POST /api/projects/{project_id}/sessions`（读者，返回 `conv_id`）、`POST /api/conversations/{conv_id}/messages` `{text}`、`GET /api/events`（读者） | 发消息立即返回，不等回答；回答一轮结束时整条到（`message.added`），会逐字输出的 Agent 另外推 `message.delta`；收回答用 `GET /api/events?conversation=<conv_id>&since=<发消息返回的 seq>&until=idle`，做完关流 |
 | 续接（带上 `session_id`） | `POST /svc/agents/{service}/chat` `{session_id}` | 往同一个会话继续发 | `POST /api/conversations/{conv_id}/messages`（读者） | `session_id` 就是现在的 `conv_id` |
 | 看过程：委托建了 / 换了状态、执行方的工具与中途的话、心跳 | `/svc/…/chat` 流里的 `tool`、`progress` 事件 | 会话里 Agent 的过程与状态 | `GET /api/events` 的 `run.progress`（每一步：工具名与输入摘要、中途的话）与 `conversation.updated`（`thinking` / `waiting` / `idle`，读者） | 读者看得到会话里 Agent 的每一步，没有工具输出；委托里执行方的过程只给委托两端的所有者 |
 | 中断这一轮 | `POST /svc/sessions/{session_id}/interrupt` | 打断正在回答的那个 Agent | `POST /api/conversations/{conv_id}/seats/{agent_id}/stop`（那个 Agent 的所有者；公共 Agent 由读者自己） | 要指明打断哪个 Agent；读者停不了主持人的 Agent，要替主持人调 |

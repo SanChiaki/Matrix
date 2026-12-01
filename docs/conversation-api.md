@@ -190,16 +190,18 @@ Agent 运行中停下来问人（`ask_user_question`），它一直等到有回�
 
 ### 2.7 事件
 
-`GET /api/events` 每条事件：
+`GET /api/events` 每条事件。正式事件带 `id:` 行；逐字输出 `message.delta` 是临时事件，没有 `id:` 行、`seq` 为 `null`：
 
 ```
 id: 1043
 data: {"seq": 1043, "type": "message.added", "ts": 1795677861.02, "data": {...}}
+
+data: {"seq": null, "type": "message.delta", "ts": 1795677858.40, "data": {...}}
 ```
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `seq` | integer | 序号，全站递增；也是 SSE 的 `id:` 行 |
+| `seq` | integer? | 正式事件的序号，全站递增，也是 SSE 的 `id:` 行；`message.delta` 是 `null`（不能补发，不要拿它当续接点） |
 | `type` | string | 事件类型 |
 | `ts` | number | 事件发生的时间 |
 | `data` | object | 随类型而定，已按这个用户过滤、裁剪 |
@@ -877,13 +879,21 @@ curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/resume $AUTH -H "Content-Ty
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `since` | integer | 否（`0`：从服务还留着的最早一条补起） | 从这个序号之后推。取发消息、会话详情、`GET /api/network` 返回的 `seq` |
-| `conversation` | string，可以给多个，≤20 | 否（不给 = 这个用户的全部事件） | 只推这些会话的事件：消息、状态、会话里 Agent 的过程、这些会话发出的委托与提问 |
+| `since` | integer | 否（`0`：从服务还留着的最早一条补起） | 从这个序号之后推。取发消息、会话详情、`GET /api/network` 返回的 `seq`；断线重连时填最后收到的那条**正式事件**的 `seq` |
+| `conversation` | string，可以给多个，≤20 | 否（不给 = 这个用户的全部事件） | 只推这些会话的事件：消息、状态、会话里 Agent 的过程与逐字输出、这些会话发出的委托与提问 |
 | `until` | `idle` | 否 | 只能和**一个** `conversation` 一起用：这个会话做完（回到 `idle`）或被删时，推完那条就关流 |
 
 **请求头**：标准的 `Last-Event-ID`（断线重连时带最后收到的 `id`），有它时优先于 `since`。
 
-**响应** 200：`text/event-stream`，一条一条推（格式见 2.7）；这条连接 15 秒没推东西时发一行 `: keepalive`。
+**响应** 200：`text/event-stream`，第一行 `retry: 2000`，之后一条一条推（格式见 2.7）；这条连接 15 秒没推东西时发一行 `: keepalive`。事件分两种：
+
+| | 正式事件 | 临时事件（`message.delta`） |
+|---|---|---|
+| `seq` | 整数，全站递增 | `null` |
+| SSE 的 `id:` 行 | 有 | 没有 |
+| 断线重连能不能补 | 能 | 不能：只推连上之后的 |
+
+续接点只记正式事件的 `seq`，遇到 `seq` 为 `null` 的跳过。
 
 `until=idle` 怎么判断做完：以 `since` 那一刻的状态为准。那时会话在忙，下一个 `idle` 就关；那时空闲，要先见到它忙（`thinking` / `waiting`）再回到 `idle` 才关。
 所以发消息后先到的那条自动起标题的 `conversation.updated` 不会让它提前关，连上之前已经做完的补推完就关。
@@ -901,8 +911,12 @@ data: {"seq": 1061, "type": "conversation.updated", "ts": 1795678002.2, "data": 
 id: 1063
 data: {"seq": 1063, "type": "run.progress", "ts": 1795678004.9, "data": {"context": "seat", "context_id": "conv-fdfe42ba/agent-25b39643", "agent_id": "agent-25b39643", "conversation_id": "conv-fdfe42ba", "step": {"kind": "tool", "call_id": "call-1", "tool": "read_file", "brief": "attachments/invoice.pdf", "status": "running", "ts": 1795678004.9}}}
 
+data: {"seq": null, "type": "message.delta", "ts": 1795678010.8, "data": {"context": "seat", "context_id": "conv-fdfe42ba/agent-25b39643", "agent_id": "agent-25b39643", "conversation_id": "conv-fdfe42ba", "stream_id": "st-7c1a90e2", "offset": 0, "text": "发票抬头", "done": false, "discarded": false}}
+
+data: {"seq": null, "type": "message.delta", "ts": 1795678011.2, "data": {"context": "seat", "context_id": "conv-fdfe42ba/agent-25b39643", "agent_id": "agent-25b39643", "conversation_id": "conv-fdfe42ba", "stream_id": "st-7c1a90e2", "offset": 4, "text": "不对……", "done": true, "discarded": false}}
+
 id: 1068
-data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conversation_id": "conv-fdfe42ba", "message": {"id": "msg-91f0", "role": "agent", "text": "发票抬头不对……", ...}}}
+data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conversation_id": "conv-fdfe42ba", "message": {"id": "msg-91f0", "role": "agent", "text": "发票抬头不对……", "stream_id": "st-7c1a90e2", ...}}}
 
 id: 1069
 data: {"seq": 1069, "type": "conversation.updated", "ts": 1795678011.3, "data": {"conversation": {"id": "conv-fdfe42ba", "status": "idle", ...}}}
@@ -921,3 +935,5 @@ data: {"seq": 1069, "type": "conversation.updated", "ts": 1795678011.3, "data": 
 - `conversation.updated` 里的会话对象是推送那一刻的样子（补发的旧事件也是）；判断做完靠 `until=idle` 关流。
 - 发消息返回的 `mentions` 是 `[]` **而且** `answers` 是 `null` 时没人接，等不到 `idle`。
 - 服务重启后序号从头计：手里的比服务端当前的还大时会从头补发，以会话详情的 `seq` 对齐。
+- `message.delta` 只有逐字输出的 Agent（现在是外部平台 Agent）才有；没有的照常只收到整条回答。打字机的用法见 4.9。
+- 浏览器的 `EventSource` 在服务端关流后会自己重连：收到 `idle` 那条就调 `close()`。
