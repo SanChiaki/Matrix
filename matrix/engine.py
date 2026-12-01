@@ -2062,7 +2062,7 @@ class Network:
             if conv is not None:
                 self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id,
                                            text=f"{agent.name} 想用你的「{c.name}」，等你同意：{ap.reason}",
-                                           audience=[c.owner_id] if c.owner_id else []))
+                                           audience=[c.owner_id] if c.owner_id else [], reply_to=list(ap.reply_to)))
         if done is not None and not done.wait(self.limits.connector_ask_timeout_s):
             with self._lock:
                 if ap.status == "pending":
@@ -2103,7 +2103,7 @@ class Network:
         if conv is not None:
             self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id,
                                        text=f"{agent.name} 要用你的「{c.name}」执行「{title}」，等你确认",
-                                       audience=[c.owner_id] if c.owner_id else []))
+                                       audience=[c.owner_id] if c.owner_id else [], reply_to=list(ap.reply_to)))
         if not done.wait(self.limits.connector_ask_timeout_s):
             with self._lock:
                 if ap.status == "pending":
@@ -7343,7 +7343,7 @@ class Network:
             self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id,
                                        text=f"{agent.name} 申请在工作目录以外操作，等 {self._email(ap.owner_id)} 批准："
                                             f"{_short(ap.reason, 200)}",
-                                       audience=[ap.owner_id] if ap.owner_id else []))
+                                       audience=[ap.owner_id] if ap.owner_id else [], reply_to=list(ap.reply_to)))
         # 端侧：所有者的电脑可能不在，审批不因时间作废，只随断连结束（§5）
         while not done.wait(5):
             if self.runtime_for(agent) is None:
