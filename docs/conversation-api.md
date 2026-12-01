@@ -30,8 +30,8 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 
 | 角色 | 是谁 | 在会话里能做的 |
 |---|---|---|
-| 会话主人 | 开会话的人 | 发消息、传 / 下载附件、看全部消息与过程、回答交给他的提问、改名、归档、删除；终止、续接**只限**自己的 Agent 和公共 Agent |
-| Agent 的所有者 | 建这个 Agent 的人 | 终止、续接它的运行，看它的工作目录；他的 Agent 被 @ 进别人的会话时，只看得到经过它的那几轮 |
+| 会话主人 | 开会话的人 | 发消息、传 / 下载附件、看全部消息、过程、委托、工作目录、失败说明，回答交给他的提问、改名、归档、删除；终止、续接他问的那些轮（会话里交给 Agent 的都是他的消息，所以会话里的 Agent 他都能停、能续接） |
+| Agent 的所有者 | 建这个 Agent 的人 | 批准它的外溢申请（端侧写工作目录以外）；他的 Agent 被 @ 进别人的会话时，只看得到经过它的那几轮。没有人 @ 它的轮次（定时等）由他终止、续接 |
 | 主持人、别的参与者 | 项目里的其他人 | **看不到**别人的项目会话（接口返回 404） |
 
 项目会话只属于开它的人（不变量 18）：主持人也看不到，别人拿着 `conv_id` 也是 404。
@@ -85,7 +85,7 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 | `owner_id` | string | 会话主人的用户 id |
 | `status` | string | `idle` 空闲 / `thinking` 有 Agent 在跑这一轮 / `waiting` 没有 Agent 在跑，但还有没做完的工作：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮。委托方停在失败上（`blocked`）时不算 |
 | `archived` | boolean | 已归档（只读） |
-| `blocked` | boolean | 这个用户的某个 Agent 上一轮失败了，还没续接 |
+| `blocked` | boolean | 有 Agent 上一轮失败了，还没续接（失败说明看得到对话的人都看得到） |
 | `message_count` | integer | 这个用户看得到的消息数 |
 | `last_message` | string | 最后一条消息的前 120 个字符 |
 | `seats` | object | `{Agent id: 席位状态}`：只含这个用户能管的 Agent（自己的、这一轮他调用的公共 Agent） |
@@ -101,10 +101,12 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 | `members` | string[] | 这个会话里能 @ 的 Agent id；默认回答成员排第一 |
 | `running` | string[] | 这一刻正在跑的 Agent id |
 | `live` | object | `{Agent id: 过程条目[]}`：正在跑的 Agent 这一轮到目前为止的过程；只含这个用户看得到过程的那些（见 2.5） |
-| `stoppable` | string[] | `running` 里这个用户能终止的：只有 Agent 的所有者，公共 Agent 是这一轮的调用方 |
+| `stoppable` | string[] | `running` 里这个用户能终止的：只有 @ 它的人（这一轮在回答谁的消息；没有在回答任何人时是 Agent 的所有者） |
+| `resumable` | string[] | 上一轮失败、这个用户能续接的 Agent：同样只有 @ 它的人 |
+| `workdirs` | string[] | 这个用户看得到工作目录的 Agent（`GET …/seats/{agent_id}/files`）：看得到这个会话的人都看得到 |
 | `typing` | object | `{Agent id: {stream_id, text}}`：正在逐字输出、还没说完的那一段；同 `live` 的可见性 |
 | `questions` | 提问对象[] | 这个会话里等**这个用户**回答的提问；每项另有 `can_answer` |
-| `tasks` | object[] | 这个会话里发起的委托：只含这个用户是委托两端所有者的那些 |
+| `tasks` | object[] | 这个会话里发起的委托（含往下再委托的）：看得到这个会话的人都看得到 |
 | `senders` | object | `{用户 id: 邮箱}`：消息里出现过的发送人 |
 | `seq` | integer | 这份快照对应的事件序号：拿它当事件流的 `since`，接着收不漏（最多重复一条，按 id 去重） |
 
@@ -113,7 +115,7 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | string | 消息 id |
-| `role` | string | `user` 人发的；`agent` Agent 的回答；`system` 某个 Agent 这一轮的通知（失败、被终止，只给它的所有者）；`event` 事件（成员变动、等所有者确认等） |
+| `role` | string | `user` 人发的；`agent` Agent 的回答；`system` 某个 Agent 这一轮的通知（失败、被终止；看得到会话的人都看得到）；`event` 事件（成员变动、等所有者确认等） |
 | `text` | string | 正文（Markdown） |
 | `user_id` | string? | `user`：谁发的 |
 | `agent_id` | string? | `agent` / `system`：哪个 Agent |
@@ -156,7 +158,7 @@ Agent 这一轮做了什么。只有**工具名与一行输入摘要、中途说
 
 谁看得到（不变量 13）：看得到这个会话的人，没有例外。项目会话里就是会话主人，他看得到会话里每个 Agent 的过程（端侧 Agent、外部平台 Agent 也一样）。
 
-委托出去以后，执行方的过程只给委托两端的所有者；会话主人从 `delegate` 那一步看得到交给了谁。
+委托出去以后，执行方的过程、交付、工具记录同样跟着这个会话走：会话主人都看得到（`GET /api/tasks/{task_id}`、`run.progress` 的 `context: task`）。
 
 ### 2.6 提问对象
 
@@ -212,7 +214,7 @@ data: {"seq": null, "type": "message.delta", "ts": 1795677858.40, "data": {...}}
 | `conversation.deleted` | `conversation_id` | 会话被删了 | 所有用户（只带 id） |
 | `run.progress` | `context`（`seat` / `task`）、`context_id`、`agent_id`、`conversation_id`、`step` | Agent 跑了一步；`context: seat` 时 `context_id` 是 `<conv_id>/<agent_id>` | 看得到过程的人（2.5） |
 | `question.updated` | `question`（提问对象） | 有问题等这个人回答，或问题已回答、作废 | 问题交给的人、提问 Agent 的所有者 |
-| `task.created` / `task.updated` | `task`（委托摘要） | 会话里发起的委托建了、换了状态 | 委托两端的所有者 |
+| `task.created` / `task.updated` | `task`（委托摘要） | 会话里发起的委托建了、换了状态 | 看得到这个会话的人 |
 | `message.delta` | `context`、`context_id`、`agent_id`、`conversation_id`、`stream_id`、`offset`、`text`、`done`、`discarded` | Agent 逐字输出（**临时事件**：`seq` 为 `null`、没有 `id:` 行、不能补发） | 同 `run.progress` |
 
 `run.progress` 的 `step` 比消息里的过程条目多一种：
@@ -437,28 +439,28 @@ sequenceDiagram
 ```
 
 - 一个问题可能收到几条回答：以 `idle` 为准，不要收到第一条 `message.added` 就当做完。
-- 委托的详情、结果、执行方的过程只给委托两端的所有者；会话主人看得到“交给了谁”和 `waiting`。
+- 委托跟着会话走：会话主人看得到委托交代了什么、状态、执行方的交付全文、工具记录和实时过程。
 
 ### 4.6 打断与续接
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant O as 业务系统（替 Agent 的所有者）
+    participant O as 业务系统（替 @ 它的人）
     participant M as Matrix
     participant A as Agent
     Note over M,A: Agent 正在跑（running 里有它）
     O->>M: POST /api/conversations/{conv_id}/seats/{agent_id}/stop
     M-->>O: 200 {ok: true}
     M->>A: 终止这一轮
-    M-->>O: message.added（role = system，“这一轮被终止”，只给所有者）
+    M-->>O: message.added（role = system，“这一轮被终止”）
     M-->>O: conversation.updated（status = idle）
     O->>M: POST /api/conversations/{conv_id}/resume {agent_id, note}
     M-->>O: 200 {resumed: [agent_id]}
     M->>A: 同一个会话接着做（已完成的委托与知识都在）
 ```
 
-- 终止、续接只有 Agent 的所有者能做；公共 Agent 由这一轮的调用方做。默认 Agent 是主持人的 Agent 时，读者停不了它，要业务系统替主持人调。
+- 终止、续接只有 @ 它的人能做：这一轮在回答谁的消息就是谁（委托交回后的汇总轮、续接的那一轮沿用原来的）。项目会话里交给 Agent 的都是会话主人的消息，所以他都能停、能续接；Agent 的所有者没 @ 它就不能。这一轮没有在回答任何人（定时等）时由所有者做。
 - 一轮失败（出错、超时）后也停在那里（会话对象 `blocked: true`），用 `resume` 续接。
 
 ### 4.7 断线重连与对齐
@@ -821,11 +823,11 @@ curl -X POST $MATRIX/api/questions/q-3a91 $AUTH -H "Content-Type: application/js
 
 ### 5.10 `POST /api/conversations/{conv_id}/seats/{agent_id}/stop`：终止这一轮
 
-**权限**：这个 Agent 的所有者；公共 Agent 是这一轮的调用方。会话主人停不了别人的 Agent（详情的 `stoppable` 列出他能停的）。
+**权限**：@ 它的人，也就是这一轮在回答谁的消息（没有在回答任何人时是 Agent 的所有者）。详情的 `stoppable` 列出这个用户能停的。
 
 **请求体**：无。
 
-**响应** 200：`{"ok": true}`。这一轮尽快结束；会话里多一条只给所有者的 `role: system` 消息；会话保留，之后可以续接。
+**响应** 200：`{"ok": true}`。这一轮尽快结束；会话里多一条 `role: system` 消息（看得到会话的人都看得到）；会话保留，之后可以续接。
 
 ```bash
 curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/seats/agent-b5b043fe/stop $AUTH
@@ -835,14 +837,14 @@ curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/seats/agent-b5b043fe/stop $
 
 | 状态码 | `detail` | 情况 |
 |---|---|---|
-| 409 | `只有这个 Agent 的所有者能终止它的运行` | |
+| 409 | `只有 @ 它的人能终止这一轮` | 这个用户没有 @ 它 |
 | 409 | `这一轮已经结束，没有在运行` | 它这时没在跑 |
 
 ### 5.11 `POST /api/conversations/{conv_id}/resume`：续接
 
 一轮失败或被终止后，同一个会话接着做；已完成的委托与知识都还在。
 
-**权限**：Agent 的所有者；公共 Agent 是这一轮的调用方。
+**权限**：@ 它的人（同终止）。详情的 `resumable` 列出这个用户能续接的。
 
 **请求体**
 

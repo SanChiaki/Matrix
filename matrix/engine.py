@@ -427,13 +427,17 @@ class Network:
         return c.owner_id == actor
 
     def can_see_task(self, t: Task, actor: str | None) -> bool:
-        """委托只给两端 Agent 的所有者看（内部项目里两端都是所有者自己）。"""
+        """委托跟着它所在的对话走（委托链起点的对话）：群聊里项目的全部参与者、项目会话里开会话的人都看得到委托本身——
+        交代了什么、状态、交付全文、工具记录、实时过程、产物；此外委托两端 Agent 的所有者照旧看得到。"""
         if actor is None:
             return True
         conv = self.store.conversations.get(t.conversation_id)
         if conv is None or conv.owner_id is None:
             return True
-        return actor in t.owners if t.owners else conv.owner_id == actor
+        if actor in t.owners or (not t.owners and conv.owner_id == actor):
+            return True
+        return self.can_see_conv(conv, actor) and (
+            conv.kind == "project" or (conv.kind == "session" and actor == conv.owner_id))
 
     def can_see_message(self, m: Message, actor: str | None) -> bool:
         return actor is None or not m.audience or actor in m.audience
@@ -5666,8 +5670,9 @@ class Network:
             knowledge = [k for k in self.store.knowledge.values() if sid in k.visible_to]
         text = format_failure(agent.name, res.error or "", res.error_class or "runtime_error", tasks, knowledge,
                               self._name)
+        # 失败说明跟着对话走：看得到对话的人都看得到（续接仍只给 @ 它的人，may_steer_seat）
         self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id, text=text,
-                                   task_ids=ctx.created, steps=steps, wake=wake, audience=owner_only,
+                                   task_ids=ctx.created, steps=steps, wake=wake,
                                    private_to=owner_only, reply_to=list(ctx.reply_to)))
         if ctx.sent:  # 中断前已经发出的文件不丢：单独一条带上（发的时候已经按信息流检查过）
             self._append(conv, Message(id=new_id("msg"), role="agent", agent_id=agent.id,
@@ -5903,7 +5908,7 @@ class Network:
             conv = self.visible_conv(conv_id, actor)
             a = self.store.agents.get(agent_id)
             seat = conv.seats.get(agent_id)
-            self._check(seat is not None and a is not None and self.can_watch(a, actor, conv), f"seat {ref}")
+            self._check(seat is not None and a is not None and self.sees_process(a, actor, conv), f"seat {ref}")  # 跟着对话走
             return None if a.device_runtime else self.store.root / seat.workdir
 
     def workdir_files(self, kind: str, ref: str, actor: str | None = None) -> dict[str, Any]:
@@ -8299,10 +8304,32 @@ class Network:
         return r
 
     # ================= 人：续接 =================
+    # ---- 谁能终止、续接：@ 它的人 ----
+    def _askers(self, conv: Conversation | None, msg_ids: list[str]) -> set[str]:
+        """调用方持有锁。这些消息里人发的那些的发送人（回答对象 reply_to 里的用户消息）。"""
+        ids = set(msg_ids)
+        return {m.user_id for m in (conv.messages if conv else []) if m.id in ids and m.role == "user" and m.user_id}
+
+    def may_steer_seat(self, conv: Conversation, a: AgentNode, actor: str | None) -> bool:
+        """调用方持有锁。终止、续接一个席位的这一轮：@ 它的人——这一轮在回答谁的消息（Seat.reply_to，委托交回的汇总轮、
+        续接的那一轮沿用原来的）。这一轮没有在回答任何人（定时等）时退回到 can_watch（所有者；公共 Agent 是调用方）。"""
+        if actor is None:
+            return True
+        seat = conv.seats.get(a.id)
+        askers = self._askers(conv, seat.reply_to if seat else [])
+        return actor in askers if askers else self.can_watch(a, actor, conv)
+
+    def may_steer_task(self, t: Task, actor: str | None) -> bool:
+        """调用方持有锁。终止、续接一个委托：委托链起点上 @ 它的人（Task.reply_to 里消息的发送人）；
+        没有时退回到委托两端的所有者与这个委托为之而做的人。"""
+        if actor is None:
+            return True
+        askers = self._askers(self.store.conversations.get(t.conversation_id), t.reply_to)
+        return actor in askers if askers else (actor in t.owners or actor == t.caller_id)
+
     def stop_run(self, context_id: str, actor: str | None = None) -> None:
-        """人终止一个席位（`对话/Agent`）或一个任务正在跑的这一轮。只有正在跑的 Agent 的所有者能终止
-        （它用的是所有者的资源）。运行时收到信号后尽快结束；这一轮按 STOPPED 处理：不自动续接，
-        席位中断、等人“继续”，任务失败、可续接；会话都保留。"""
+        """人终止一个席位（`对话/Agent`）或一个任务正在跑的这一轮。只有 @ 它的人能终止（may_steer_seat / may_steer_task）。
+        运行时收到信号后尽快结束；这一轮按 STOPPED 处理：不自动续接，席位中断、等人“继续”，任务失败、可续接；会话都保留。"""
         kind = "seat" if "/" in context_id else "task"
         with self._lock:
             conv = task = None
@@ -8313,8 +8340,9 @@ class Network:
                 task = self.visible_task(context_id, actor)
                 agent_id = task.delegatee_id or ""
             agent = self.store.agents.get(agent_id)
-            if agent is None or not self.can_watch(agent, actor, conv, task):  # 公共 Agent：这里的调用方（不变量 27）
-                raise NetworkError("只有这个 Agent 的所有者能终止它的运行")
+            if agent is None or not (self.may_steer_seat(conv, agent, actor) if conv is not None
+                                     else self.may_steer_task(task, actor)):
+                raise NetworkError("只有 @ 它的人能终止这一轮")
             stop = self._stops.get(context_id)
             if stop is None:
                 raise NetworkError("这一轮已经结束，没有在运行")
@@ -8328,7 +8356,7 @@ class Network:
         with self._lock:
             conv = self.visible_conv(conv_id, actor)
             seats = [s for a, s in conv.seats.items() if s.blocked and (agent_id is None or a == agent_id)
-                     and (actor is None or (self.store.agents.get(a) and self.can_watch(self.store.agents[a], actor, conv)))]
+                     and (actor is None or (self.store.agents.get(a) and self.may_steer_seat(conv, self.store.agents[a], actor)))]
             if not seats:
                 raise NetworkError("对话没有中断，不需要继续")
             for s in seats:
@@ -8347,9 +8375,10 @@ class Network:
     def retry_task(self, task_id: str, note: str = "", actor: str | None = None) -> Task:
         """委托方 Agent 的所有者续接一个失败的委托（人的权限在所有 Agent 之上）。"""
         t = self.visible_task(task_id, actor)
-        delegator = self.store.agents.get(t.delegator_id)
-        if actor is not None and delegator is not None and not self.can_watch(delegator, actor, task=t):
-            raise NetworkError("只有委托方 Agent 的所有者能续接这个委托")
+        with self._lock:
+            allowed = self.may_steer_task(t, actor)
+        if not allowed:
+            raise NetworkError("只有 @ 它的人能续接这个委托")
         if t.status != TaskStatus.FAILED:
             raise NetworkError(f"任务 {t.id} 当前是 {t.status.value}，只有 failed 的任务可以续接")
         reason = self._resume_task(t, note)
@@ -10309,7 +10338,6 @@ class Network:
                      if t.conversation_id == conv_id and self.can_see_task(t, actor)]
             proposals = [p.to_dict() for p in self.store.proposals.values()
                          if p.conversation_id == conv_id and self.can_review_proposal(p, actor)]
-            mine = {a for a in conv.seats if self.store.agents.get(a) and self.can_watch(self.store.agents[a], actor, conv)}
             live = {a: list(self._live.get(seat_id(conv_id, a), [])) for a in conv.seats
                     if seat_id(conv_id, a) in self._running
                     and self.sees_process(self.store.agents.get(a), actor, conv)}
@@ -10329,7 +10357,14 @@ class Network:
                     "seq": self.bus.last_seq,  # 这份快照对应的事件序号：GET /api/events?since= 从这里接，不漏
                     "approvals": approvals, "members": self._members(conv), "live": live, "running": running,
                     "typing": typing,  # 正在逐字输出、还没说完的那一段：中途连上的人先拿到已有部分，再接 message.delta
-                    "stoppable": [a for a in live if a in mine],  # 看得到过程的人不一定能终止：只有 can_watch 的人
+                    # 看得到过程的人不一定能终止、续接：只有 @ 它的人（may_steer_seat）
+                    "stoppable": [a for a in live if a in self.store.agents
+                                  and self.may_steer_seat(conv, self.store.agents[a], actor)],
+                    "resumable": [a for a, st in conv.seats.items() if st.blocked and a in self.store.agents
+                                  and self.may_steer_seat(conv, self.store.agents[a], actor)],
+                    # 看得到工作目录的席位：跟着对话走（GET …/seats/{agent_id}/files）
+                    "workdirs": [a for a in conv.seats if a in self.store.agents
+                                 and self.sees_process(self.store.agents[a], actor, conv)],
                     "questions": [{**self.question_view(q), "can_answer": actor is None or q.target_user_id == actor}
                                   for q in self.store.questions.values()
                                   if q.conversation_id == conv_id and q.status == "pending" and q.target_user_id
@@ -10351,7 +10386,7 @@ class Network:
             return d
         mine = {a for a in c.seats if (ag := self.store.agents.get(a)) is not None and self.can_watch(ag, actor, c)}
         d["seats"] = {k: v for k, v in d["seats"].items() if k in mine}
-        d["blocked"] = any(s.blocked for a, s in c.seats.items() if a in mine)
+        d["blocked"] = any(s.blocked for s in c.seats.values())  # 失败说明跟着对话走，有人停在失败上大家都看得到
         last = next((m for m in reversed(c.messages) if m.role != "event" and self.can_see_message(m, actor)), None)
         d["last_message"] = last.text[:120] if last else ""
         d["message_count"] = sum(1 for m in c.messages if self.can_see_message(m, actor))
@@ -10381,11 +10416,11 @@ class Network:
     def task_detail(self, task_id: str, actor: str | None = None) -> dict[str, Any]:
         with self._lock:
             t = self.visible_task(task_id, actor)
-            a = self.store.agents.get(t.delegatee_id or "")
-            stoppable = task_id in self._stops and a is not None and (actor is None or a.owner_id in (None, actor))
+            stoppable = task_id in self._stops and self.may_steer_task(t, actor)
+            retryable = t.status == TaskStatus.FAILED and self.may_steer_task(t, actor)
             d = t.to_dict(full=True)
             d.pop("reply_to", None)  # 发起它的对话里的消息 id：项目会话只属于开它的人，执行方的所有者不该看到（不变量 18）
-            return {**d, "live": list(self._live.get(task_id, [])), "stoppable": stoppable}
+            return {**d, "live": list(self._live.get(task_id, [])), "stoppable": stoppable, "retryable": retryable}
 
     def knowledge_item(self, key: str, actor: str | None = None) -> KnowledgeItem:
         with self._lock:
@@ -10469,18 +10504,17 @@ class Network:
                 t = self.store.tasks[task_id]
                 if not self.can_see_task(t, actor):
                     return None
-                if ev_type in ("run.progress", "message.delta", "runtime.invoke", "tool.call", "run.retry", "run.stopping",
-                               "skills.shadowed", "connector.suggested"):  # 执行过程：执行方所有者
+                if ev_type in RAW_RUN_EVENTS:  # 带原始工具参数等运行细节：只给执行方的所有者
                     a = self.store.agents.get(t.delegatee_id or "")
                     return data if a is None or self.can_watch(a, actor, task=t) else None
-                return data
+                return data  # 委托的过程、状态：看得到这个委托的人
             if isinstance(ctx_id, str) and "/" in ctx_id:  # 席位的运行过程：跟着对话走；其余运行事件只给 Agent 的所有者
                 conv_id, _, agent_id = ctx_id.partition("/")
                 c = self.store.conversations.get(conv_id)
                 a = self.store.agents.get(agent_id)
                 if c is not None and not self.can_see_conv(c, actor):
                     return None
-                if ev_type in ("run.progress", "message.delta") and c is not None:
+                if ev_type not in RAW_RUN_EVENTS and c is not None:  # 过程、逐字输出、正在停：跟着对话走
                     return data if self.sees_process(a, actor, c) else None
                 return data if a is None or (self.can_watch(a, actor, c) if c is not None else self.can_use_agent(a, actor)) \
                     else None
@@ -10805,6 +10839,11 @@ def _safe(key: str) -> str:
 
 
 MAX_STEPS = 200  # 单轮最多保留的过程条目
+# 只给 Agent 的所有者的运行事件：带原始工具参数（tool.call）、这一轮的权限与模型（runtime.invoke）、重试的错误原文、
+# 技能被盖住、提醒去授权连接器、越权留痕、文件来源、私有目录冲突等运行细节。其余的（过程、逐字输出、正在停）跟着对话走
+RAW_RUN_EVENTS = frozenset({"runtime.invoke", "tool.call", "run.retry", "skills.shadowed", "connector.suggested",
+                            "authority.violation", "approval.refused", "home.conflict", "file.fetched", "remote.file",
+                            "gateway.budget"})
 DELTA_FLUSH_S = 0.08  # 逐字输出至少攒这么久才推一次 message.delta（一个字一条会把连接和浏览器压垮）
 STATUS_LOG = 32  # 每个对话记下的最近几次状态变化（事件流 until=idle 判断 since 那一刻在不在忙）
 

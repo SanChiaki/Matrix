@@ -40,10 +40,13 @@ flowchart TD
 | 用户任务（看板卡片、详情） | 下发的人，以及接任务的 Agent 的所有者（同时还要看得到那个对话） |
 | 对话里的消息与回答 | 看得到这个对话的人：群聊是项目的全部参与者，项目会话只有开会话的人 |
 | 席位里 Agent 的过程（`steps`、实时过程、逐字输出） | 看得到这个对话的人 |
-| 委托（摘要、详情、产物、实时过程） | 只给委托**两端** Agent 的所有者（公共 Agent 那一端是委托为之而做的人）。执行方的实时过程只给执行方的所有者 |
+| 委托（摘要、详情、交付、工具记录、产物、实时过程） | 跟着委托所在的对话（委托链起点的对话）走：看得到这个对话的人都看得到；此外委托两端 Agent 的所有者 |
+| 工作目录、失败说明 | 看得到这个对话的人 |
+| 终止、续接 | 只有 @ 它的人：这一轮（或这个委托）在回答谁的消息就是谁；没有在回答任何人时退回到所有者 |
+| 外溢申请（端侧写工作目录以外） | 只有 Agent 的所有者 |
+| 带原始工具参数等运行细节（`tool.call`、`runtime.invoke` 等事件） | 只有 Agent 的所有者 |
 
-所以下发任务的人如果不是委托两端的所有者，看不到委托本身：卡片的 `task_ids` 是空的，只能从回答过程里的 `delegate` 一步看到“交给了谁”。
-跨所有者的委托链里，每个人只看得到自己的 Agent 在其中一端的委托，拿到的可能是半棵树（第六节）。
+所以在群聊、项目会话里，看得到对话的人拿到的是整棵委托树。
 
 ## 二、追踪顺序
 
@@ -99,7 +102,7 @@ sequenceDiagram
 | `conversation_title` / `conversation_kind` | string | 对话标题、类型（`project` 群聊 / `session` 项目会话 / `dm` 私聊） |
 | `message_id` | string | 下发它的那条消息 |
 | `project_id` / `project_name` | string? | 所在项目；私聊里的任务可以没有 |
-| `task_ids` | string[] | 这个任务下挂的委托：**只含这个用户看得到的**（两端所有者） |
+| `task_ids` | string[] | 这个任务下挂的委托：**只含这个用户看得到的**（委托所在对话里的人、委托两端的所有者） |
 | `delegations` | integer | `task_ids` 的个数 |
 | `revisions` | integer | 被退回修改的次数 |
 | `feedback` | string | 最近一次退回时写的修改意见 |
@@ -131,7 +134,7 @@ sequenceDiagram
 | `revisions` | integer | 被委托方退回修改的次数 |
 | `retries` | integer | 失败后被续接的次数 |
 | `auto_accepted` | boolean | 委托方没有明确验收、送达那一轮结束后自动接受 |
-| `owners` | string[] | 看得到它的用户（两端所有者） |
+| `owners` | string[] | 委托两端 Agent 的所有者（看得到委托的还有所在对话里的人） |
 | `attachments` | 附件说明[] | 委托方转交给执行方的对话附件 |
 | `created_at` / `delivered_at` / `finished_at` | number? | 时间 |
 
@@ -148,7 +151,8 @@ sequenceDiagram
 | `prompt` | string | 网络交给执行方的那段委托提示词 |
 | `inbox` | object[] | 还没送到执行方的通知（委托方的修改意见等） |
 | `live` | 过程条目[] | 正在跑时这一轮到目前为止的过程（同消息的 `steps`）；不在跑时为 `[]` |
-| `stoppable` | boolean | 这个用户现在能不能终止它（执行方的所有者，且它正在跑） |
+| `stoppable` | boolean | 这个用户现在能不能终止它：它正在跑，且他是 @ 它的人（委托链起点上问的人） |
+| `retryable` | boolean | 这个用户能不能续接它：它失败了，且他是 @ 它的人 |
 
 ### 3.4 过程条目
 
@@ -301,7 +305,7 @@ curl $MATRIX/api/conversations/conv-fdfe42ba $AUTH
 
 每个委托做了什么：交代、交付全文、执行方调了哪些工具、正在做到哪。
 
-**权限**：委托两端 Agent 的所有者（公共 Agent 那一端是委托为之而做的人）。
+**权限**：看得到委托所在对话的人，以及委托两端 Agent 的所有者。
 
 **入参**
 
@@ -333,14 +337,14 @@ curl $MATRIX/api/tasks/task-5e21 $AUTH
               {"tool": "write_file", "input": "{\"path\": \"核对结论.md\"}", "status": "completed"}],
  "prompt": "## 委托\n核对合同付款与违约条款……", "inbox": [],
  "created_at": 1795678010.0, "delivered_at": 1795678090.4, "finished_at": null,
- "live": [], "stoppable": false}
+ "live": [], "stoppable": false, "retryable": false}
 ```
 
-**错误**：只有通用错误（不是两端所有者时 404）。
+**错误**：只有通用错误（看不到委托所在的对话、又不是两端所有者时 404）。
 
 ### 4.5 `GET /api/tasks/{task_id}/files`、`GET /api/tasks/{task_id}/files/{path}`：委托的产物
 
-**权限**：委托两端 Agent 的所有者。
+**权限**：同委托详情。
 
 **入参**
 
@@ -388,9 +392,9 @@ curl -o 核对结论.md "$MATRIX/api/tasks/task-5e21/files/%E6%A0%B8%E5%AF%B9%E7
 | `type` | `data` | 用来更新什么 | 谁收得到 |
 |---|---|---|---|
 | `request.updated` | `conversation_id`、`request`（用户任务卡片） | 用户任务的状态、摘要、挂的委托 | 下发的人、接任务的 Agent 的所有者 |
-| `task.created` / `task.updated` | `task`（委托摘要） | 委托树：新节点、状态、摘要 | 委托两端的所有者 |
+| `task.created` / `task.updated` | `task`（委托摘要） | 委托树：新节点、状态、摘要 | 看得到委托所在对话的人、委托两端的所有者 |
 | `message.added` | `conversation_id`、`message` | 接任务的 Agent 的回答（`reply_to`、`task_ids`、`steps`）、任务登记 / 交付 / 验收记录 | 看得到对话的人 |
-| `run.progress` | `context`、`context_id`、`agent_id`、`conversation_id`、`step` | `context: seat`：接任务的 Agent 正在做什么；`context: task`：某个委托的执行方正在做什么（`context_id` 是委托 id） | seat：看得到过程的人；task：执行方的所有者 |
+| `run.progress` | `context`、`context_id`、`agent_id`、`conversation_id`、`step` | `context: seat`：接任务的 Agent 正在做什么；`context: task`：某个委托的执行方正在做什么（`context_id` 是委托 id） | 看得到对话的人（委托里的跟着委托所在的对话走） |
 | `message.delta` | `context`、`context_id`、`agent_id`、`conversation_id`、`stream_id`、`offset`、`text`、`done`、`discarded` | 某个 Agent 正在逐字说的话（`context: task` 时是委托的执行方）；说完后整段出现在 `run.progress` 和回复里 | 同 `run.progress` |
 | `conversation.updated` | `conversation` | 对话状态：`waiting` 表示还有没做完的工作（委托还在做、已交付待委托方验收、通知还在收件箱里） | 看得到对话的人 |
 | `question.updated` | `question` | Agent（含委托里的执行方）停下来问人 | 问题交给的人、提问 Agent 的所有者 |
@@ -496,7 +500,7 @@ curl -X PUT $MATRIX/api/requests/req-81c2/project $AUTH -H "Content-Type: applic
 
 #### `POST /api/tasks/{task_id}/stop`：终止委托正在跑的这一轮
 
-**权限**：执行方 Agent 的所有者（公共 Agent 是委托为之而做的人）。委托详情的 `stoppable` 为 `true` 时能调。
+**权限**：@ 它的人：委托链起点上问的那个人（没有时退回到委托两端的所有者）。委托详情的 `stoppable` 为 `true` 时能调。
 
 **入参**：路径 `task_id`；无请求体。
 
@@ -506,12 +510,12 @@ curl -X PUT $MATRIX/api/requests/req-81c2/project $AUTH -H "Content-Type: applic
 
 | 状态码 | `detail` | 情况 |
 |---|---|---|
-| 409 | `只有这个 Agent 的所有者能终止它的运行` | |
+| 409 | `只有 @ 它的人能终止这一轮` | |
 | 409 | `这一轮已经结束，没有在运行` | |
 
 #### `POST /api/tasks/{task_id}/retry`：续接失败的委托
 
-**权限**：委托方 Agent 的所有者；委托要在 `failed`。
+**权限**：@ 它的人（同终止）；委托要在 `failed`。委托详情的 `retryable` 为 `true` 时能调。
 
 **入参**
 
@@ -530,7 +534,7 @@ curl -X POST $MATRIX/api/tasks/task-6f02/retry $AUTH -H "Content-Type: applicati
 
 | 状态码 | `detail` | 情况 |
 |---|---|---|
-| 409 | `只有委托方 Agent 的所有者能续接这个委托` | |
+| 409 | `只有 @ 它的人能续接这个委托` | |
 | 409 | `任务 … 当前是 …，只有 failed 的任务可以续接` | |
 
 ## 五、组装全览图
@@ -596,8 +600,7 @@ def walk(t, children, names, level):
 
 ## 六、要注意的
 
-- **半棵树**：委托只给两端所有者看。跨所有者的链里，按 `parent_task_id` 找不到父节点的委托，当成单独的一棵树显示，不要报错；
-  下发的人如果不是任何一端的所有者，卡片的 `task_ids` 为空，委托树整个看不到，只能看回答过程里的 `delegate` 一步。
+- **整棵树**：委托跟着它所在的对话走，看得到对话的人拿到的是整棵委托树。按 `parent_task_id` 万一找不到父节点（比如父节点所在的对话已删），当成单独的一棵树显示，不要报错。
 - **工具调用记录在两个地方**：接任务的 Agent 在对话里的，在回答消息的 `steps`（只有工具名与一行摘要）；委托里执行方的，在委托详情的 `evidence`（工具名、前 300 字符的输入、状态，做完也留着）。都没有工具的输出。
 - **任务的“交付”和委托的“交付”是两回事**：用户任务由下发的人验收（4.7）；委托由委托方 Agent 自己验收，人不直接验收委托。
 - **一个用户任务的回答可能有好几条**：委托出去时先回一条，委托回来再回一条。按 `reply_to` 里有任务的 `message_id` 去取。

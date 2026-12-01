@@ -3202,9 +3202,9 @@ function sideTab(which, open = true) {
 }
 
 // 群成员随时加减：在这里加人、移人，变动会作为一条事件出现在群聊里。私聊显示对方。
-// 自己的 Agent 在这个对话里的席位工作目录：展开时再加载
+// 这个对话里看得到的席位工作目录（跟着对话走，c.workdirs）：展开时再加载
 const workdirsHtml = (c) => {
-  const mine = Object.keys(c.seats || {}).map(agent).filter((a) => a && a.mine);
+  const mine = (c.workdirs || []).map(agent).filter(Boolean);
   const open = S.wdOpen || new Set();
   return mine.length ? `<h3>工作目录</h3>${mine.map((a) => {
     const base = `/api/conversations/${c.id}/seats/${a.id}/files`, cached = S.wdCache?.[base];
@@ -3429,8 +3429,8 @@ function renderThread() {
     if (m.role === "event" && m.held_id && c.held?.[m.held_id]) return heldCard(c.held[m.held_id]);
     if (m.role === "event") return `<li class="msg event"><span>${esc(m.text)}</span><span class="muted">${time(m.ts)}</span></li>`;
     if (m.role === "system") {
-      const st = c.seats?.[m.agent_id];
-      const resume = lastSys[m.agent_id] === i && st?.blocked && !c.live?.[m.agent_id]
+      // 只有 @ 它的人能续接（resumable）；失败说明本身看得到对话的人都看得到
+      const resume = lastSys[m.agent_id] === i && (c.resumable || []).includes(m.agent_id) && !c.live?.[m.agent_id]
         ? `<div class="actions"><button type="button" class="resume" data-agent="${esc(m.agent_id)}">继续</button><span class="hint">${esc(who?.name || "")} 在同一会话里从中断处接着做</span></div>` : "";
       return `<li class="msg system"><div class="content">${wakeHtml(m)}${stepsHtml(m.steps || [], false)}${delegs}<div class="body">${esc(m.text)}</div>${resume}</div></li>`;
     }
@@ -3828,7 +3828,7 @@ async function renderTask(target) {
     ${t.auto_accepted ? `<dt>验收</dt><dd class="muted">委托方没有显式验收，视为接受</dd>` : ""}
     ${t.violations.length ? `<dt>越权</dt><dd class="bad">${t.violations.map(esc).join("<br>")}</dd>` : ""}
     ${t.error ? `<dt>原因</dt><dd class="bad">${esc(t.error)}</dd>` : ""}</dl>
-    ${t.status === "failed" ? `<div class="actions"><button type="button" id="task-retry">续接这个任务</button>
+    ${t.retryable ? `<div class="actions"><button type="button" id="task-retry">续接这个任务</button>
       <span class="hint">执行者在原会话里接着做</span></div><p class="error" role="alert"></p>` : ""}
     ${t.notes.length ? `<h3>进展说明</h3>${t.notes.map((n) => `<div class="md note">${renderMarkdown(n)}</div>`).join("")}` : ""}
     ${t.status === "running" ? `<h3>实时过程</h3>${stepsHtml(t.live || [], true) || '<span class="typing" aria-label="处理中"><i></i><i></i><i></i></span>'}` : ""}

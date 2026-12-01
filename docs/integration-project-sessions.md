@@ -276,7 +276,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AS_USER $J -d '{"archived": tr
 | 调用服务：发一条消息，同一次请求 SSE 流式等到做完 | `POST /svc/agents/{service}/chat` `{message, session_id?}` | 第一次开项目会话；之后在会话里发消息；回答从事件流收 | `POST /api/projects/{project_id}/sessions`（读者，返回 `conv_id`）、`POST /api/conversations/{conv_id}/messages` `{text}`、`GET /api/events`（读者） | 发消息立即返回，不等回答；回答一轮结束时整条到（`message.added`），会逐字输出的 Agent 另外推 `message.delta`；收回答用 `GET /api/events?conversation=<conv_id>&since=<发消息返回的 seq>&until=idle`，做完关流 |
 | 续接（带上 `session_id`） | `POST /svc/agents/{service}/chat` `{session_id}` | 往同一个会话继续发 | `POST /api/conversations/{conv_id}/messages`（读者） | `session_id` 就是现在的 `conv_id` |
 | 看过程：委托建了 / 换了状态、执行方的工具与中途的话、心跳 | `/svc/…/chat` 流里的 `tool`、`progress` 事件 | 会话里 Agent 的过程与状态 | `GET /api/events` 的 `run.progress`（每一步：工具名与输入摘要、中途的话）与 `conversation.updated`（`thinking` / `waiting` / `idle`，读者） | 读者看得到会话里 Agent 的每一步，没有工具输出；委托里执行方的过程只给委托两端的所有者 |
-| 中断这一轮 | `POST /svc/sessions/{session_id}/interrupt` | 打断正在回答的那个 Agent | `POST /api/conversations/{conv_id}/seats/{agent_id}/stop`（那个 Agent 的所有者；公共 Agent 由读者自己） | 要指明打断哪个 Agent；读者停不了主持人的 Agent，要替主持人调 |
+| 中断这一轮 | `POST /svc/sessions/{session_id}/interrupt` | 打断正在回答的那个 Agent | `POST /api/conversations/{conv_id}/seats/{agent_id}/stop`（@ 它的人：读者问的就是读者自己） | 要指明打断哪个 Agent（会话详情的 `stoppable`） |
 
 #### 网页上的服务（Matrix 用户自己用）
 
@@ -319,7 +319,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AS_USER $J -d '{"archived": tr
 - **数据范围**：没有服务的 `scope`、收件目录。项目资料默认所有成员可见，用 `file-access` 按角色、成员收窄；Agent 写下的东西照常进它的工作目录、或经档案工具进项目。
 - **谁看得到**：项目会话只属于开它的人，主持人和其他参与者看不到（以前的服务会话也是这样）。被 @ 进来的别人的 Agent，它的所有者只看得到经过它的那几轮。
 - **过程**：以前 `/svc` 流里有 `progress`（委托、执行方的工具与中途的话）。现在业务系统只收到回答本身（`message.added`）和会话状态（`conversation.updated` 的 `thinking` / `waiting` / `idle`）；
-  会话里 Agent 的每一步照样推给读者（`run.progress`、回复的 `steps`），委托出去以后执行方的过程只给委托两端的所有者。
+  会话里 Agent 的每一步照样推给读者（`run.progress`、回复的 `steps`），委托出去以后执行方的过程、交付、工具记录也照样给读者（委托跟着它所在的对话走）。
 - **超时**：以前 `/svc` 一次请求最多等 15 分钟。现在是异步的：发完消息就返回，等事件或轮询，没有这个上限。
 - **限频**：以前每把令牌每分钟 600 次。现在没有接口级的限频，业务系统自己控制并发。
 - **留痕**：以前档案日志记“经哪个应用”。现在只记是哪个用户做的，还不区分“网页上做的”与“业务系统替他做的”。

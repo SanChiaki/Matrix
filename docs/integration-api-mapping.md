@@ -764,11 +764,11 @@ SSE 事件对照：
 | `session`（第一条） | `{session_id}` | 没有 | 会话 id 来自请求 1；流的起点用请求 2 的 `seq` |
 | `delta` | `{text}`：入口 Agent 逐段的话 | `message.delta` | `data.text` 是这一批新增的字，按 `stream_id` 拼；`seq` 为 `null`、不能补发。现在只有外部平台 Agent 有，其余 Agent 的回答在一轮结束时整条到 |
 | `done` | `{text}`：完整回答 | `message.added` + `conversation.updated`（`idle`）+ 关流 | `message.role == "agent"` 且 `message.reply_to` 里有这条问题的 id 的那几条（委托时可能先有一条“已交给…”）；`idle` 才算做完 |
-| `tool` | `{name, input: {brief}}` | `run.progress`（`step.kind == "tool"`） | `step.tool`、`step.brief`；委托里执行方的工具只给委托两端的所有者 |
+| `tool` | `{name, input: {brief}}` | `run.progress`（`step.kind == "tool"`） | `step.tool`、`step.brief`；委托里执行方的工具也推给看得到这个会话的人 |
 | `progress`（`kind: text`） | 执行方中途的话 | `run.progress`（`step.kind == "text"`） | 会话里 Agent 中途的话照推 |
-| `progress`（`kind: task`） | 委托建了、换了状态 | `conversation.updated`（`waiting`）；回复 `steps` 里的 `delegate` 一步 | 委托的详情只给委托两端的所有者 |
+| `progress`（`kind: task`） | 委托建了、换了状态 | `conversation.updated`（`waiting`）；回复 `steps` 里的 `delegate` 一步 | 委托详情：`GET /api/tasks/{task_id}`，看得到这个会话的人都能看 |
 | `progress`（`kind: heartbeat`） | `{elapsed_s, working}` | 注释行 `: keepalive` | 每 15 秒；没有 `working` |
-| `error` | `{message}` | `message.added`（`role == "system"`，只给 Agent 的所有者） | 读者只看到 `idle` 而没有新回答 |
+| `error` | `{message}` | `message.added`（`role == "system"`，失败说明） | 看得到会话的人都收得到；读者可以续接（`POST …/seats/{agent_id}/resume`） |
 | 15 分钟超时的 `error` | | 没有 | 异步了，没有这个上限 |
 
 #### 3.4.3 `POST /svc/sessions/{session_id}/interrupt` → `POST /api/conversations/{conv_id}/seats/{agent_id}/stop`
@@ -786,7 +786,7 @@ SSE 事件对照：
 | `session_id` | `conv_id` | 同一个值 |
 | 停整个会话 | `agent_id` | 指明停哪个：会话详情的 `running` / `stoppable` |
 
-读者停不了主持人的 Agent：默认 Agent 是主持人的个人 Agent 时，要让读者能中断，就由业务系统替主持人调；或者改用公共 Agent 当默认 Agent。
+谁能停：@ 它的人（这一轮在回答谁的消息）。项目会话里问的是读者，读者就能停，默认 Agent 是不是主持人的都一样；没有在回答任何人时（比如它自己定的目标）退回到 Agent 的所有者。
 
 ### 3.5 网页上的服务（Matrix 用户自己用）
 
@@ -815,7 +815,6 @@ SSE 事件对照：
 | 逐字流式回答 | `/svc` 的 `delta` | 部分替代：会逐字输出的 Agent（现在是外部平台 Agent）在事件流里推 `message.delta`；其余的回答在一轮结束时整条到 |
 | 心跳里的“谁还在做” | `heartbeat` 的 `working` | 没有。看会话详情的 `running`，或事件里的 `waiting` |
 | 一个请求等到做完 | `/svc/…/chat` 同一个响应里等，最多 15 分钟 | 两步：发消息拿 `seq`，再 `GET /api/events?…&until=idle` |
-| 读者中断主持人的 Agent | 调用方能中断自己的服务会话 | 只有 Agent 的所有者能停（公共 Agent 是调用方）；业务系统替主持人调 |
 | 接口级限频 | 每把令牌每分钟 600 次 | 没有。业务系统自己控制 |
 | 档案日志记“经哪个应用” | `via_app` | 只记是哪个用户做的，不区分网页上做的与业务系统替他做的 |
 | 删项目限经应用建的 | 应用只能删经它建的项目 | 主持人能删他主持的任何项目，业务系统自己约束 |
