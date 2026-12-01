@@ -445,6 +445,20 @@ def test_process_follows_conversation_live_and_session(tmp_path: Path):
         chat.seats[a.id].session_sources = [flow.ME]
         assert net.conversation_detail(chat.id, bob)["live"] == {a.id: [step]}
         assert net.event_view("run.progress", ev, bob) is not None
+        # 但还没交付的正文（中途的话、逐字输出、草稿）和工作目录要等 alice 确认：不然确认形同虚设
+        said = {"kind": "text", "text": "根据 alice 的笔记，报 12 万"}
+        with net._lock:
+            net._live[sid] = [step, said]
+            net._drafts[sid] = {"stream_id": "st-1", "text": "根据 alice"}
+        d = net.conversation_detail(chat.id, bob)
+        assert d["live"] == {a.id: [step]} and d["typing"] == {} and d["workdirs"] == []
+        assert net.conversation_detail(chat.id, alice)["live"] == {a.id: [step, said]}
+        assert net.conversation_detail(chat.id, alice)["typing"] == {a.id: {"stream_id": "st-1", "text": "根据 alice"}}
+        assert net.event_view("run.progress", {**ev, "step": said}, bob) is None
+        assert net.event_view("message.delta", {**ev, "text": "根据"}, bob) is None
+        assert net.event_view("message.delta", {**ev, "text": "根据"}, alice) is not None
+        with pytest.raises(NetworkError, match="确认后才能看"):
+            net.workdir_files("seat", sid, actor=bob)
         # 终止只给 @ 它的人：所有者 alice 没 @ 它，停不了；bob 能停
         with pytest.raises(NetworkError, match="只有 @ 它的人"):
             net.stop_run(sid, actor=alice)
@@ -457,6 +471,7 @@ def test_process_follows_conversation_live_and_session(tmp_path: Path):
             net._running.discard(sid)
             net._live.pop(sid, None)
             net._stops.pop(sid, None)
+            net._drafts.pop(sid, None)
             chat.seats[a.id].session_sources = []
 
     # 项目会话：开会话的人看得到主持人 Agent 的过程；主持人看不到这个会话
@@ -515,6 +530,24 @@ def test_steering_follows_who_asked(tmp_path: Path):
         assert net.may_steer_seat(conv, a, bob) and not net.may_steer_seat(conv, a, alice)
         conv.seats[a.id].reply_to = []                                     # 没有在回答谁：退回到所有者
         assert net.may_steer_seat(conv, a, alice) and not net.may_steer_seat(conv, a, bob)
+    # 问的人离开了项目：不再算数，退回到所有者（不然谁都停不了）
+    asked0 = net.send_message(chat.id, "@A 再看看", background=False, actor=bob)
+    with net._lock:
+        chat.seats[a.id].reply_to = [asked0.id]
+        assert net.may_steer_seat(chat, a, bob) and not net.may_steer_seat(chat, a, alice)
+        g.participants.remove(bob)
+        assert net.may_steer_seat(chat, a, alice)
+        g.participants.append(bob)
+    # 网络内部错误的失败说明也跟着对话走；续接给问的 bob
+    net._internal_error("seat", seat_id(chat.id, a.id), RuntimeError("boom"))
+    for u in (alice, bob):
+        assert any("网络内部错误" in x["text"] for x in net.conversation_detail(chat.id, u)["messages"] if x["role"] == "system")
+    assert net.conversation_detail(chat.id, bob)["resumable"] == [a.id]
+    assert net.conversation_detail(chat.id, alice)["resumable"] == []
+    lv = lambda u: net.conversation_view(chat, u)  # noqa: E731
+    assert lv(alice)["blocked"] and lv(bob)["resumable"] == [a.id] and lv(alice)["resumable"] == []
+    with net._lock:
+        chat.seats[a.id].blocked = None
     t = Task(id="task-steer01", conversation_id=chat.id, project_id=g.id, delegator_id=a.id, delegatee_id=a.id,
              parent_task_id=None, depth=1, status=TaskStatus.RUNNING, owners=[alice],
              delegation=Delegation(mission="m", authority=[], constraints=[], expected_outcome="o"))

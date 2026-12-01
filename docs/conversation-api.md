@@ -86,6 +86,7 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 | `status` | string | `idle` 空闲 / `thinking` 有 Agent 在跑这一轮 / `waiting` 没有 Agent 在跑，但还有没做完的工作：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮。委托方停在失败上（`blocked`）时不算 |
 | `archived` | boolean | 已归档（只读） |
 | `blocked` | boolean | 有 Agent 上一轮失败了，还没续接（失败说明看得到对话的人都看得到） |
+| `resumable` | string[] | 其中这个用户能续接的 Agent（@ 它的人），列表里也有 |
 | `message_count` | integer | 这个用户看得到的消息数 |
 | `last_message` | string | 最后一条消息的前 120 个字符 |
 | `seats` | object | `{Agent id: 席位状态}`：只含这个用户能管的 Agent（自己的、这一轮他调用的公共 Agent） |
@@ -102,9 +103,8 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 | `running` | string[] | 这一刻正在跑的 Agent id |
 | `live` | object | `{Agent id: 过程条目[]}`：正在跑的 Agent 这一轮到目前为止的过程；只含这个用户看得到过程的那些（见 2.5） |
 | `stoppable` | string[] | `running` 里这个用户能终止的：只有 @ 它的人（这一轮在回答谁的消息；没有在回答任何人时是 Agent 的所有者） |
-| `resumable` | string[] | 上一轮失败、这个用户能续接的 Agent：同样只有 @ 它的人 |
-| `workdirs` | string[] | 这个用户看得到工作目录的 Agent（`GET …/seats/{agent_id}/files`）：看得到这个会话的人都看得到 |
-| `typing` | object | `{Agent id: {stream_id, text}}`：正在逐字输出、还没说完的那一段；同 `live` 的可见性 |
+| `workdirs` | string[] | 这个用户看得到工作目录的 Agent（`GET …/seats/{agent_id}/files`）：看得到这个会话的人都看得到；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者 |
+| `typing` | object | `{Agent id: {stream_id, text}}`：正在逐字输出、还没说完的那一段；看得到 `live` 的人，这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者（`live` 里中途的话 `text` 一步也一样） |
 | `questions` | 提问对象[] | 这个会话里等**这个用户**回答的提问；每项另有 `can_answer` |
 | `tasks` | object[] | 这个会话里发起的委托（含往下再委托的）：看得到这个会话的人都看得到 |
 | `senders` | object | `{用户 id: 邮箱}`：消息里出现过的发送人 |
@@ -570,7 +570,7 @@ curl -X POST $MATRIX/api/projects/prj-2ed74cc5/sessions $AUTH -H "Content-Type: 
 
 ```json
 {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe",
- "title": "差旅报销", "owner_id": "user-05730ea0", "status": "idle", "archived": false, "blocked": false,
+ "title": "差旅报销", "owner_id": "user-05730ea0", "status": "idle", "archived": false, "blocked": false, "resumable": [],
  "message_count": 0, "last_message": "", "seats": {}, "created_at": 1795677856.26, "updated_at": 1795677856.26}
 ```
 
@@ -647,7 +647,7 @@ curl $MATRIX/api/conversations/conv-fdfe42ba $AUTH
 
 ```json
 {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe",
- "title": "出差的打车费怎么报", "status": "idle", "archived": false, "blocked": false,
+ "title": "出差的打车费怎么报", "status": "idle", "archived": false, "blocked": false, "resumable": [],
  "members": ["agent-b5b043fe", "agent-25b39643"], "running": [], "live": {}, "stoppable": [],
  "questions": [], "tasks": [], "senders": {"user-05730ea0": "wang@corp.example"}, "seq": 1051,
  "messages": [
@@ -837,7 +837,7 @@ curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/seats/agent-b5b043fe/stop $
 
 | 状态码 | `detail` | 情况 |
 |---|---|---|
-| 409 | `只有 @ 它的人能终止这一轮` | 这个用户没有 @ 它 |
+| 409 | `只有 @ 它的人能终止这一轮` | 这个用户没有 @ 它（问的人已经离开项目时退回到 Agent 的所有者） |
 | 409 | `这一轮已经结束，没有在运行` | 它这时没在跑 |
 
 ### 5.11 `POST /api/conversations/{conv_id}/resume`：续接

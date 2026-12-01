@@ -446,7 +446,8 @@ class Network:
         """看这个 Agent 在这个对话里的过程（步骤、唤醒摘要、实时过程、逐字输出）：过程跟着对话走，没有例外。调用方持有锁。
         群聊里项目的参与者、项目会话里开会话的人都看得到（把 Agent 加进项目就是同意项目里的人用它、看它怎么做），
         此外照旧给 can_watch 的人（所有者；公共 Agent 是这里的调用方）。过程里只有工具名与输入摘要、中途的话，
-        没有工具输出与思考（`_step`）。终止、续接、审批、失败说明仍只给 can_watch 的人。"""
+        没有工具输出与思考（`_step`）。正在说的回复正文（逐字输出、草稿、实时过程里的话）与席位工作目录另看 sees_reply_text；
+        终止、续接看 may_steer_seat（@ 它的人）。"""
         if actor is None or a is None:
             return True
         if self.can_watch(a, actor, conv):
@@ -454,6 +455,20 @@ class Network:
         if conv is None or not self.can_see_conv(conv, actor):
             return False
         return conv.kind == "project" or (conv.kind == "session" and actor == conv.owner_id)
+
+    def sees_reply_text(self, a: AgentNode | None, actor: str | None, conv: Conversation | None) -> bool:
+        """调用方持有锁。还没交付的回复正文（message.delta、草稿 typing、实时过程里的话 `text` 步）与席位工作目录：
+        在 sees_process 之上再看信息流——这一轮读过的来源这个人不该看时（不变量 22，回复会先给所有者确认），
+        只给 can_watch 的人，不然确认就形同虚设。工具名与输入摘要照常跟着对话走。"""
+        if actor is None or a is None:
+            return True
+        if not self.sees_process(a, actor, conv):
+            return False
+        if conv is None or self.can_watch(a, actor, conv):
+            return True
+        seat = conv.seats.get(a.id)
+        return not (seat is not None and seat.session_sources and flow.passes(
+            seat.session_sources, {actor}, self._present(a), self._granted(conv.project_id, a.id)))
 
     def _check(self, ok: bool, what: str) -> None:
         if not ok:
@@ -5328,7 +5343,7 @@ class Network:
                 owner = self.store.agents[agent_id].owner_id if agent_id in self.store.agents else None
             self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent_id,
                                        text=f"（{self._name(agent_id)}：网络内部错误 {e!r}）",
-                                       audience=[owner] if owner else []))
+                                       private_to=[owner] if owner else []))  # 失败说明跟着对话走
         else:
             self._fail_task(self.store.tasks[cid], f"网络内部错误：{e!r}")
 
@@ -5909,6 +5924,8 @@ class Network:
             a = self.store.agents.get(agent_id)
             seat = conv.seats.get(agent_id)
             self._check(seat is not None and a is not None and self.sees_process(a, actor, conv), f"seat {ref}")  # 跟着对话走
+            if not self.sees_reply_text(a, actor, conv):
+                raise NetworkError("Agent 用到了别处的资料，工作目录要等它的所有者确认后才能看")  # 不变量 22，同委托
             return None if a.device_runtime else self.store.root / seat.workdir
 
     def workdir_files(self, kind: str, ref: str, actor: str | None = None) -> dict[str, Any]:
@@ -6930,8 +6947,10 @@ class Network:
         elif h.kind == "reply" and agent is not None:
             conv = self.store.conversations.get(h.context_id.partition("/")[0])
             if conv is not None:
+                # 所有者确认的是正文：过程里的话（text 步）可能带着越界的来源，不随回复发出；工具名与摘要照常跟着对话走
                 self._append(conv, Message(id=new_id("msg"), role="agent", agent_id=agent.id, text=h.text,
-                                           task_ids=list(h.extra.get("task_ids", [])), steps=list(h.extra.get("steps", [])),
+                                           task_ids=list(h.extra.get("task_ids", [])),
+                                           steps=[x for x in h.extra.get("steps", []) if x.get("kind") != "text"],
                                            wake=list(h.extra.get("wake", [])), private_to=sorted(self._owner_set(agent)),
                                            attachments=list(h.extra.get("attachments", [])),
                                            reply_to=list(h.extra.get("reply_to", []))))
@@ -8307,8 +8326,9 @@ class Network:
     # ---- 谁能终止、续接：@ 它的人 ----
     def _askers(self, conv: Conversation | None, msg_ids: list[str]) -> set[str]:
         """调用方持有锁。这些消息里人发的那些的发送人（回答对象 reply_to 里的用户消息）。"""
-        ids = set(msg_ids)
-        return {m.user_id for m in (conv.messages if conv else []) if m.id in ids and m.role == "user" and m.user_id}
+        ids = set(msg_ids)  # 已经离开、看不到这个对话的人不算：不然没人能停，连所有者也不行
+        return {m.user_id for m in (conv.messages if conv else []) if m.id in ids and m.role == "user" and m.user_id
+                and self.can_see_conv(conv, m.user_id)}
 
     def may_steer_seat(self, conv: Conversation, a: AgentNode, actor: str | None) -> bool:
         """调用方持有锁。终止、续接一个席位的这一轮：@ 它的人——这一轮在回答谁的消息（Seat.reply_to，委托交回的汇总轮、
@@ -8373,7 +8393,7 @@ class Network:
         seat.blocked = None
 
     def retry_task(self, task_id: str, note: str = "", actor: str | None = None) -> Task:
-        """委托方 Agent 的所有者续接一个失败的委托（人的权限在所有 Agent 之上）。"""
+        """@ 它的人（委托链起点上问的那个人，may_steer_task；没有时退回委托两端的所有者）续接一个失败的委托。"""
         t = self.visible_task(task_id, actor)
         with self._lock:
             allowed = self.may_steer_task(t, actor)
@@ -10338,12 +10358,14 @@ class Network:
                      if t.conversation_id == conv_id and self.can_see_task(t, actor)]
             proposals = [p.to_dict() for p in self.store.proposals.values()
                          if p.conversation_id == conv_id and self.can_review_proposal(p, actor)]
-            live = {a: list(self._live.get(seat_id(conv_id, a), [])) for a in conv.seats
-                    if seat_id(conv_id, a) in self._running
+            live = {a: [x for x in self._live.get(seat_id(conv_id, a), [])
+                        if x.get("kind") != "text" or self.sees_reply_text(self.store.agents.get(a), actor, conv)]
+                    for a in conv.seats if seat_id(conv_id, a) in self._running
                     and self.sees_process(self.store.agents.get(a), actor, conv)}
             running = [a for a in conv.seats if seat_id(conv_id, a) in self._running]
             typing = {a: {"stream_id": x["stream_id"], "text": x["text"]} for a in conv.seats
-                      if (x := self._drafts.get(seat_id(conv_id, a))) is not None and a in live}  # 同实时过程的可见性
+                      if (x := self._drafts.get(seat_id(conv_id, a))) is not None and a in live
+                      and self.sees_reply_text(self.store.agents.get(a), actor, conv)}  # 还没交付的正文：sees_reply_text
             approvals = [{**a.to_dict(), "can_decide": actor is None or a.owner_id in (None, actor)}
                          for a in self.store.approvals.values() if a.conversation_id == conv_id and a.status == "pending"
                          and (actor is None or a.owner_id in (None, actor))]
@@ -10364,7 +10386,7 @@ class Network:
                                   and self.may_steer_seat(conv, self.store.agents[a], actor)],
                     # 看得到工作目录的席位：跟着对话走（GET …/seats/{agent_id}/files）
                     "workdirs": [a for a in conv.seats if a in self.store.agents
-                                 and self.sees_process(self.store.agents[a], actor, conv)],
+                                 and self.sees_reply_text(self.store.agents[a], actor, conv)],
                     "questions": [{**self.question_view(q), "can_answer": actor is None or q.target_user_id == actor}
                                   for q in self.store.questions.values()
                                   if q.conversation_id == conv_id and q.status == "pending" and q.target_user_id
@@ -10387,6 +10409,8 @@ class Network:
         mine = {a for a in c.seats if (ag := self.store.agents.get(a)) is not None and self.can_watch(ag, actor, c)}
         d["seats"] = {k: v for k, v in d["seats"].items() if k in mine}
         d["blocked"] = any(s.blocked for s in c.seats.values())  # 失败说明跟着对话走，有人停在失败上大家都看得到
+        d["resumable"] = [a for a, st in c.seats.items() if st.blocked and a in self.store.agents
+                          and self.may_steer_seat(c, self.store.agents[a], actor)]  # 停在失败上、这个人能续接的席位
         last = next((m for m in reversed(c.messages) if m.role != "event" and self.can_see_message(m, actor)), None)
         d["last_message"] = last.text[:120] if last else ""
         d["message_count"] = sum(1 for m in c.messages if self.can_see_message(m, actor))
@@ -10515,7 +10539,10 @@ class Network:
                 if c is not None and not self.can_see_conv(c, actor):
                     return None
                 if ev_type not in RAW_RUN_EVENTS and c is not None:  # 过程、逐字输出、正在停：跟着对话走
-                    return data if self.sees_process(a, actor, c) else None
+                    if not self.sees_process(a, actor, c):
+                        return None
+                    text = ev_type == "message.delta" or (ev_type == "run.progress" and (data.get("step") or {}).get("kind") == "text")
+                    return data if not text or self.sees_reply_text(a, actor, c) else None  # 还没交付的正文（不变量 22）
                 return data if a is None or (self.can_watch(a, actor, c) if c is not None else self.can_use_agent(a, actor)) \
                     else None
             conv_id = data.get("conversation_id") or (data.get("conversation") or {}).get("id")

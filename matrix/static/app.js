@@ -2854,7 +2854,7 @@ function renderConvList() {
   const pending = new Set((S.snap.proposals || []).filter((p) => p.status === "pending").map((p) => p.conversation_id));
   const dot = (c) => !c ? "" : c.status === "thinking" ? '<span class="dot-live" title="运行中"></span>'
     : c.status === "waiting" ? '<span class="dot-live waiting" title="等委托回报"></span>'
-    : c.blocked ? '<span class="dot-live blocked" title="有成员上一轮中断"></span>' : "";
+    : c.blocked ? `<span class="dot-live blocked" title="${(c.resumable || []).length ? "上一轮中断，你可以继续" : "有成员上一轮中断"}"></span>` : "";
   // 每个对话只占一行：名字 + 状态点 / 待审核（不再显示最后一条消息，省出垂直空间）
   // extra：名字后面的附加信息（折叠后的会话数）；after：<a> 之后、同一行里的按钮（折叠开关）
   const item = (href, sel, icon, name, c, cls = "", extra = "", after = "") => `<li class="${sel ? "selected" : ""} ${cls}"><a href="#${esc(href)}" title="${esc(name)}"${sel ? ' aria-current="page"' : ""}>
