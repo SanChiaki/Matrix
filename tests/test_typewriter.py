@@ -49,7 +49,7 @@ def test_deltas_are_transient_coalesced_and_link_to_the_reply(tmp_path: Path):
 
 
 def test_draft_visible_mid_run_and_follows_process_visibility(tmp_path: Path):
-    """草稿与 message.delta 跟实时过程同一套可见性：群里的人看得到；端侧 Agent 在有别人的项目里只给所有者。"""
+    """草稿与 message.delta 跟实时过程同一套可见性：看得到对话的人都看得到（端侧 Agent 也一样），看不到对话的人没有。"""
     seen = {}
 
     def handler(call: ScriptCall) -> str:
@@ -68,9 +68,8 @@ def test_draft_visible_mid_run_and_follows_process_visibility(tmp_path: Path):
     assert next(m for m in reversed(chat.messages) if m.role == "agent").stream_id == sid
     ev = ds[0]
     assert net.event_view("message.delta", ev, bob) is not None
-    a.device_runtime = "dev-1"                                                # 端侧 Agent、共享项目：只给所有者
-    assert net.event_view("message.delta", ev, bob) is None
-    assert net.event_view("message.delta", ev, alice) is not None
+    a.device_runtime = "dev-1"                                                # 端侧 Agent 也一样：跟着对话走
+    assert net.event_view("message.delta", ev, bob) is not None
     a.device_runtime = None
     outsider, = users(net, "eve@x.io")
     assert net.event_view("message.delta", ev, outsider) is None

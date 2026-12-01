@@ -407,7 +407,7 @@ def test_project_files_report_last_updater(tmp_path: Path):
 
 
 def test_process_follows_conversation_live_and_session(tmp_path: Path):
-    """过程跟着对话走：群聊里的人看得到实时过程，但读过这里有人不该看的来源（不变量 22）时实时过程只给所有者；
+    """过程跟着对话走、没有例外：群聊里的人看得到实时过程，这一轮读过别处的来源时也照样看得到；
     看得到过程不等于能终止；项目会话的过程给开会话的人；过程里没有工具输出与思考。"""
     from matrix import flow
     from matrix.engine import _step, seat_id
@@ -434,11 +434,10 @@ def test_process_follows_conversation_live_and_session(tmp_path: Path):
         assert d["live"] == {a.id: [step]} and d["stoppable"] == []
         assert net.conversation_detail(chat.id, alice)["stoppable"] == [a.id]
         assert net.event_view("run.progress", ev, bob) is not None
-        # 这一轮读过 alice 私下的笔记：bob 不在场，实时过程只给 alice（回复本身会先给 alice 确认）
+        # 这一轮读过 alice 私下的笔记：实时过程照样给群里的人（回复本身仍先给 alice 确认，不变量 22）
         chat.seats[a.id].session_sources = [flow.ME]
-        assert net.conversation_detail(chat.id, bob)["live"] == {}
-        assert net.event_view("run.progress", ev, bob) is None
-        assert net.event_view("run.progress", ev, alice) is not None
+        assert net.conversation_detail(chat.id, bob)["live"] == {a.id: [step]}
+        assert net.event_view("run.progress", ev, bob) is not None
         # 终止仍只给所有者
         with pytest.raises(NetworkError, match="只有这个 Agent 的所有者"):
             net.stop_run(sid, actor=bob)
@@ -462,55 +461,26 @@ def test_process_follows_conversation_live_and_session(tmp_path: Path):
         "kind": "result", "call_id": "c1", "status": "completed"}
 
 
-def test_device_agent_process_stays_with_owner_in_shared_project(tmp_path: Path):
-    """端侧 Agent 读的是所有者的电脑，网络不知道读了什么：共享项目里过程只给所有者，回复照常全群可见。"""
-    from matrix.engine import seat_id
-
-    net = Network(ScriptedRuntime(lambda call: "好的"), tmp_path, seed=False)
-    alice, bob = users(net, "alice@x.io", "bob@x.io")
-    a = net.create_agent("A", "a", [], [], actor=alice)
-    g, chat = joint(net, alice, "bob@x.io", bob, [a.id])
-    net.send_message(chat.id, "@A 看看", background=False, actor=bob)
-    msg = next(m for m in chat.messages if m.role == "agent" and m.agent_id == a.id)
-    msg.steps = [{"kind": "tool", "tool": "read_file", "brief": "/Users/alice/薪资.xlsx", "status": "completed"}]
-    a.device_runtime = "dev-1"  # 改成端侧 Agent
-    sid = seat_id(chat.id, a.id)
-    ev = {"context": "seat", "context_id": sid, "agent_id": a.id, "conversation_id": chat.id, "step": msg.steps[0]}
-    view = lambda u: next(m for m in net.conversation_detail(chat.id, u)["messages"] if m["id"] == msg.id)  # noqa: E731
-    assert view(bob)["text"] == "好的" and view(bob)["steps"] == []        # 回复看得到，过程看不到
-    assert view(alice)["steps"] == msg.steps
-    assert net.event_view("run.progress", ev, bob) is None
-    assert net.event_view("run.progress", ev, alice) is not None
-    a.device_runtime = None                                               # 云侧 Agent：过程照常全群可见
-    assert view(bob)["steps"] == msg.steps and net.event_view("run.progress", ev, bob) is not None
-
-
-def test_held_reply_process_and_remote_agents(tmp_path: Path):
-    """所有者确认后才发出的回复：确认卡上只有正文，过程仍只给所有者。外部平台 Agent 在共享项目里过程只给所有者，
-    公共的外部平台 Agent 照常全群可见。"""
+def test_process_visible_for_device_remote_and_released_replies(tmp_path: Path):
+    """过程跟着对话走，没有例外：端侧 Agent、外部平台 Agent（公共与否）、所有者确认后才发出的回复，
+    群里的人都看得到过程；不在项目里的人看不到。"""
     from matrix.engine import seat_id
     from matrix.models import Message
 
     net = Network(ScriptedRuntime(lambda call: "好的"), tmp_path, seed=False)
-    alice, bob = users(net, "alice@x.io", "bob@x.io")
+    alice, bob, eve = users(net, "alice@x.io", "bob@x.io", "eve@x.io")
     a = net.create_agent("A", "a", [], [], actor=alice)
     g, chat = joint(net, alice, "bob@x.io", bob, [a.id])
-    steps = [{"kind": "text", "text": "笔记里底价 10 万", "ts": 1.0}]
-    held = Message(id="msg-held", role="agent", agent_id=a.id, text="建议报 12 万", steps=steps,
-                   wake=["读取笔记 notes/客户A.md"], private_to=[alice], process_private=True)
-    plain = Message(id="msg-plain", role="agent", agent_id=a.id, text="好的", steps=steps, private_to=[alice])
-    chat.messages = [*chat.messages, held, plain]
-    view = lambda u, mid: next(m for m in net.conversation_detail(chat.id, u)["messages"] if m["id"] == mid)  # noqa: E731
-    assert view(bob, "msg-held")["text"] == "建议报 12 万"
-    assert view(bob, "msg-held")["steps"] == [] and view(bob, "msg-held")["wake"] == []
-    assert view(alice, "msg-held")["steps"] == steps and "process_private" not in view(alice, "msg-held")
-    assert view(bob, "msg-plain")["steps"] == steps
-
+    steps = [{"kind": "tool", "tool": "read_file", "brief": "notes/客户A.md", "status": "completed"}]
+    released = Message(id="msg-held", role="agent", agent_id=a.id, text="建议报 12 万", steps=steps,
+                       wake=["读取笔记 notes/客户A.md"], private_to=[alice])
+    chat.messages = [*chat.messages, released]
+    view = lambda u: next(m for m in net.conversation_detail(chat.id, u)["messages"] if m["id"] == "msg-held")  # noqa: E731
     ev = {"context": "seat", "context_id": seat_id(chat.id, a.id), "agent_id": a.id, "conversation_id": chat.id,
           "step": steps[0]}
-    a.remote = {"platform": "corp"}                                   # 外部平台 Agent
-    assert view(bob, "msg-plain")["steps"] == [] and net.event_view("run.progress", ev, bob) is None
-    assert view(alice, "msg-plain")["steps"] == steps
-    a.public_status = "approved"                                      # 公共的外部平台 Agent：全群可见
-    assert a.is_public
-    assert view(bob, "msg-plain")["steps"] == steps and net.event_view("run.progress", ev, bob) is not None
+    for setup in ({}, {"device_runtime": "dev-1"}, {"remote": {"platform": "corp"}}):
+        a.device_runtime, a.remote = setup.get("device_runtime"), setup.get("remote")
+        assert view(bob)["steps"] == steps and view(bob)["wake"] == released.wake, setup
+        assert net.event_view("run.progress", ev, bob) is not None, setup
+        assert net.event_view("message.delta", {**ev, "text": "x"}, bob) is not None, setup
+        assert net.event_view("run.progress", ev, eve) is None, setup  # 看不到对话就看不到过程

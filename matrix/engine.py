@@ -438,33 +438,18 @@ class Network:
     def can_see_message(self, m: Message, actor: str | None) -> bool:
         return actor is None or not m.audience or actor in m.audience
 
-    def sees_process(self, a: AgentNode | None, actor: str | None, conv: Conversation | None,
-                     live: bool = False) -> bool:
-        """看这个 Agent 在这个对话里的过程（步骤、唤醒摘要）：过程跟着对话走。调用方持有锁。
+    def sees_process(self, a: AgentNode | None, actor: str | None, conv: Conversation | None) -> bool:
+        """看这个 Agent 在这个对话里的过程（步骤、唤醒摘要、实时过程、逐字输出）：过程跟着对话走，没有例外。调用方持有锁。
         群聊里项目的参与者、项目会话里开会话的人都看得到（把 Agent 加进项目就是同意项目里的人用它、看它怎么做），
         此外照旧给 can_watch 的人（所有者；公共 Agent 是这里的调用方）。过程里只有工具名与输入摘要、中途的话，
-        没有工具输出与思考（`_step`）。live：还在跑的这一轮，它读过的来源这里有人不该看时（不变量 22，回复会先给所有者确认），
-        实时过程只给 can_watch 的人。端侧 Agent 在共享项目里过程只给 can_watch 的人：它读的是所有者的电脑，
-        网络不知道读了什么（没有来源标签，不会拦回复），工具摘要与中途的话可能带出本机的路径与内容；回复照常全群可见。
-        终止、续接、审批、失败说明仍只给 can_watch 的人。"""
+        没有工具输出与思考（`_step`）。终止、续接、审批、失败说明仍只给 can_watch 的人。"""
         if actor is None or a is None:
             return True
         if self.can_watch(a, actor, conv):
             return True
         if conv is None or not self.can_see_conv(conv, actor):
             return False
-        if not (conv.kind == "project" or (conv.kind == "session" and actor == conv.owner_id)):
-            return False
-        if (a.device_runtime or (a.remote and not a.is_public)) and \
-                (g := self.store.projects.get(conv.project_id or "")) is not None and g.shared:
-            return False  # 端侧、外部平台 Agent：网络不知道它在那边读了什么；公共的外部平台 Agent 按维护组设公共时的承诺放开
-        if live:
-            seat = conv.seats.get(a.id)
-            if seat is not None and seat.session_sources and flow.passes(
-                    seat.session_sources, self._conv_audience(conv, a), self._present(a),
-                    self._granted(conv.project_id, a.id)):
-                return False
-        return True
+        return conv.kind == "project" or (conv.kind == "session" and actor == conv.owner_id)
 
     def _check(self, ok: bool, what: str) -> None:
         if not ok:
@@ -6943,7 +6928,6 @@ class Network:
                 self._append(conv, Message(id=new_id("msg"), role="agent", agent_id=agent.id, text=h.text,
                                            task_ids=list(h.extra.get("task_ids", [])), steps=list(h.extra.get("steps", [])),
                                            wake=list(h.extra.get("wake", [])), private_to=sorted(self._owner_set(agent)),
-                                           process_private=True,  # 所有者确认的是正文：过程仍只给他
                                            attachments=list(h.extra.get("attachments", [])),
                                            reply_to=list(h.extra.get("reply_to", []))))
         elif h.kind == "delivery" and agent is not None and g is not None:
@@ -7174,7 +7158,7 @@ class Network:
 
     def _publish_delta(self, ctx: ExecContext, agent: AgentNode, stream_id: str, offset: int, text: str,
                        done: bool, discarded: bool = False) -> None:
-        """临时事件（EventBus.publish）：不编序号、不落库、不能补发；推给谁同实时过程（event_view，sees_process live）。"""
+        """临时事件（EventBus.publish）：不编序号、不落库、不能补发；推给谁同实时过程（event_view，sees_process）。"""
         self.bus.publish("message.delta", context=ctx.kind, context_id=ctx.id, agent_id=agent.id,
                          conversation_id=ctx.conversation_id, stream_id=stream_id, offset=offset, text=text,
                          done=done, discarded=discarded)
@@ -10328,7 +10312,7 @@ class Network:
             mine = {a for a in conv.seats if self.store.agents.get(a) and self.can_watch(self.store.agents[a], actor, conv)}
             live = {a: list(self._live.get(seat_id(conv_id, a), [])) for a in conv.seats
                     if seat_id(conv_id, a) in self._running
-                    and self.sees_process(self.store.agents.get(a), actor, conv, live=True)}
+                    and self.sees_process(self.store.agents.get(a), actor, conv)}
             running = [a for a in conv.seats if seat_id(conv_id, a) in self._running]
             typing = {a: {"stream_id": x["stream_id"], "text": x["text"]} for a in conv.seats
                       if (x := self._drafts.get(seat_id(conv_id, a))) is not None and a in live}  # 同实时过程的可见性
@@ -10377,12 +10361,11 @@ class Network:
         """调用方持有锁。过程（steps、wake）按 sees_process；委托链接只给看得到那个委托的人（两端所有者）。"""
         d = _msg(m)
         if actor is not None and m.private_to and actor not in m.private_to:
-            if m.process_private or not self.sees_process(self.store.agents.get(m.agent_id or ""), actor, conv):
+            if not self.sees_process(self.store.agents.get(m.agent_id or ""), actor, conv):
                 d["steps"], d["wake"] = [], []
             d["task_ids"] = [t for t in m.task_ids if t in self.store.tasks and self.can_see_task(self.store.tasks[t], actor)]
         d.pop("audience", None)
         d.pop("private_to", None)
-        d.pop("process_private", None)
         return d
 
     def _members(self, conv: Conversation) -> list[str]:
@@ -10498,7 +10481,7 @@ class Network:
                 if c is not None and not self.can_see_conv(c, actor):
                     return None
                 if ev_type in ("run.progress", "message.delta") and c is not None:
-                    return data if self.sees_process(a, actor, c, live=True) else None
+                    return data if self.sees_process(a, actor, c) else None
                 return data if a is None or (self.can_watch(a, actor, c) if c is not None else self.can_use_agent(a, actor)) \
                     else None
             conv_id = data.get("conversation_id") or (data.get("conversation") or {}).get("id")

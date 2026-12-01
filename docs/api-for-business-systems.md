@@ -192,7 +192,7 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | `user_id` | string? | `user`：哪个用户发的 |
 | `mentions` | string[] | `user`：这条消息实际交给了哪些 Agent |
 | `attachments` | 附件说明[] | 带的文件（人传的、Agent 发的） |
-| `steps` | object[] | `agent`：这一轮的过程：`{kind: text, text}`（中途的话）、`{kind: tool, tool, brief, status}`（工具名与一行输入摘要，没有工具输出）。看得到这个会话的人都拿得到（群聊是项目的全部参与者，项目会话是开会话的人）；端侧 Agent、外部平台 Agent（公共的除外）在有别人的项目里，以及所有者确认后才发出的回复，只有 Agent 的所有者拿得到，别人是 `[]` |
+| `steps` | object[] | `agent`：这一轮的过程：`{kind: text, text}`（中途的话）、`{kind: tool, tool, brief, status}`（工具名与一行输入摘要，没有工具输出）。看得到这个会话的人都拿得到（群聊是项目的全部参与者，项目会话是开会话的人），没有例外 |
 | `task_ids` | string[] | `agent`：这一轮里它发起的委托 |
 | `answers` | string? | `user`：这条消息回答了哪个提问（提问 id） |
 | `stream_id` | string? | `agent`：这条回复逐字输出时的 id（同 `message.delta` 的 `stream_id`）；没有逐字输出时为 `null` |
@@ -914,7 +914,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 这是**临时事件**：不进事件序列（`seq` 是 `null`，SSE 里没有 `id:` 行，不影响 `Last-Event-ID` 续接）、不落库、不能补发。
 断线期间的就丢了，重连后以会话详情的 `typing` 补上；一段说完以后，内容照常出现在过程（`run.progress` 的 `text` 一步）和回复（`message.added`）里，**以它们为准**。
 
-谁收得到：同 `run.progress`（看得到这个对话里过程的人；端侧 Agent、非公共的外部平台 Agent 在有别人的项目里，以及读过越界资料的那一轮，只给 Agent 的所有者）。
+谁收得到：同 `run.progress`（看得到这个对话里过程的人）。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -955,7 +955,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 
 **`run.progress`**（稳定）：Agent 跑了一步。
 
-谁收得到：`context: seat` 时，看得到这个对话里过程的人（群聊是项目的全部参与者，项目会话是开会话的人；端侧 Agent、非公共的外部平台 Agent 在有别人的项目里，以及这一轮读过越界资料时，只给 Agent 的所有者）；`context: task` 时，执行方 Agent 的所有者（公共 Agent 是这个委托为之而做的人）。
+谁收得到：`context: seat` 时，看得到这个对话的人（群聊是项目的全部参与者，项目会话是开会话的人）；`context: task` 时，执行方 Agent 的所有者（公共 Agent 是这个委托为之而做的人）。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
