@@ -79,7 +79,7 @@ def test_every_event_type_is_documented():
     src = Path(server.__file__).resolve().parent
     code = "\n".join(p.read_text(encoding="utf-8") for p in [*src.glob("*.py"), *src.glob("im/*.py")])
     types = set()
-    for m in re.finditer(r'bus\.emit\(\s*("[a-z_.]+"(?:\s+if\s+[^"]+?\s+else\s+"[a-z_.]+")?)', code):
+    for m in re.finditer(r'bus\.(?:emit|publish)\(\s*("[a-z_.]+"(?:\s+if\s+[^"]+?\s+else\s+"[a-z_.]+")?)', code):
         types.update(re.findall(r'"([a-z_]+\.[a-z_]+)"', m.group(1)))
     assert len(types) >= 45
     text = DOC.read_text(encoding="utf-8")

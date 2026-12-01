@@ -489,3 +489,17 @@ def test_platform_agent_only_fetches_files_of_its_round(env: Env):
     assert r.status_code == 200 and r.content == report("expense") and "attachment" in r.headers["content-disposition"]
     net._contexts.pop("t-live")
     net.remote_bindings.unbind(a.id, "s-live")
+
+
+def test_platform_deltas_stream_and_become_one_step(env: Env):
+    """平台的 delta 是逐字的：推成 message.delta，一段话只成一条过程（不是一个 delta 一条）。"""
+    net = env.net
+    maya, = users(net, "maya@x.io")
+    a = net.add_remote_agent("demo", "expense", API_KEY, actor=maya)
+    dm = net.direct_chat(a.id, actor=maya)
+    tseq = net.bus.last_tseq
+    net.send_message(dm.id, "我的报销到哪了", actor=maya, background=False)
+    ds = [ev.data for t, ev in list(net.bus._transient) if t > tseq and ev.type == "message.delta"]
+    assert ds and "".join(d["text"] for d in ds) == "处理中" and ds[-1]["done"]
+    reply = dm.messages[-1]
+    assert [s["text"] for s in reply.steps if s["kind"] == "text"] == ["处理中"]

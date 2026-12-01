@@ -112,6 +112,7 @@ class ExecContext:
     wake_rev: dict[str, int] = field(default_factory=dict)  # 送达时是第几版（退回次数）：只自动接受委托方看到的那一版
     addressed: list[str] = field(default_factory=list)  # 席位：这一轮送达的、@ 它的人的消息（open_request 的来源）
     reply_to: list[str] = field(default_factory=list)   # 席位：这一轮在回答哪些人的消息（Message.reply_to）
+    stream_id: str = ""             # 这一轮最后一段逐字输出的 id（message.delta 的 stream_id）：回复带上它，客户端据此换掉打字中的草稿
     session: bool = False           # 项目会话里的助理：有读项目现状的工具
     home: bool = False              # 助理对话（人和自己助理的私聊）：读主人参与的任一项目、起草、定时
     tainted: bool = False           # 助理对话这一轮读到了联合项目里合作方写的内容：不能再调用连接器（不变量 21）
@@ -307,6 +308,8 @@ class Network:
             self.bus.attach(self.store.backend.events)
         self._contexts: dict[str, ExecContext] = {}
         self._live: dict[str, list[dict[str, Any]]] = {}  # 运行中的执行上下文 id → 过程（不持久化）
+        # 运行中的执行上下文 id → 正在逐字输出的那一段：{stream_id, text, sent（已推出去的字数）, at（上次推的时间）}；不持久化
+        self._drafts: dict[str, dict[str, Any]] = {}
         self._status_log: dict[str, list[tuple[int, str]]] = {}  # 对话 → 最近的状态变化（事件序号, 新状态），不持久化
         self._running: set[str] = set()   # 正在跑一轮的执行上下文 id
         self._waking = 0                   # 一轮结束后正在唤醒排队的沙箱运行（还没登记进 _running）：wait_quiet 也要等
@@ -5662,7 +5665,8 @@ class Network:
                                            reply_to=list(ctx.reply_to)))
                 return
             reply = Message(id=new_id("msg"), role="agent", agent_id=agent.id, text=text, task_ids=ctx.created,
-                            steps=steps, wake=wake, private_to=owner_only, attachments=files, reply_to=list(ctx.reply_to))
+                            steps=steps, wake=wake, private_to=owner_only, attachments=files, reply_to=list(ctx.reply_to),
+                            stream_id=ctx.stream_id or None)
             self._append(conv, reply)
             cascade = self._seat_cascade.get(sid)
             if conv.kind == "project" and cascade in self._cascades:  # 回复也交给 route，沿用这一串的预算与链
@@ -7051,6 +7055,11 @@ class Network:
 
         def on_event(ev: dict[str, Any]) -> None:
             t = ev.get("type")
+            if t == "text_delta":  # 逐字输出：不进过程，只推临时事件（message.delta）
+                self._delta(ctx, agent, str(ev.get("text") or ""))
+                return
+            if ctx.id in self._drafts:  # 一段说完（text）或开始调工具：这一段逐字输出结束
+                self._close_draft(ctx, agent)
             if t == "session" and ev.get("sessionId") and on_session:
                 on_session(ev["sessionId"])
             elif t == "tool_call":
@@ -7131,8 +7140,44 @@ class Network:
         if cancel is not None and cancel.is_set() and res.error_class != "stopped":
             # 人终止了这一轮：不管运行时最后报的是什么，都按终止处理（不自动续接，不当成交付）
             res = RunResult(res.session_id, res.final_text, res.tool_calls, res.usage, ok=False, error=STOPPED_ERROR)
+        # 运行时只报了 final、没报最后那段的 text：成功时那段就是回复；失败时告诉客户端丢掉打字中的草稿
+        self._close_draft(ctx, agent, discard=not res.ok)
         self._record_usage(ctx, agent, res, started, measured=measured)
         return res
+
+    def _delta(self, ctx: ExecContext, agent: AgentNode, text: str) -> None:
+        """一段逐字输出又多了几个字：攒进这一段的草稿，离上次推送够 DELTA_FLUSH_S 才推一次（第一批立刻推）。"""
+        if not text:
+            return
+        now = time.time()
+        with self._lock:
+            d = self._drafts.get(ctx.id)
+            if d is None:
+                d = self._drafts[ctx.id] = {"stream_id": new_id("st"), "text": "", "sent": 0, "at": 0.0}
+            d["text"] += text
+            if now - d["at"] < DELTA_FLUSH_S:
+                return
+            chunk, offset = d["text"][d["sent"]:], d["sent"]
+            d["sent"], d["at"] = len(d["text"]), now
+            stream_id = d["stream_id"]
+        self._publish_delta(ctx, agent, stream_id, offset, chunk, done=False)
+
+    def _close_draft(self, ctx: ExecContext, agent: AgentNode, discard: bool = False) -> None:
+        """这一段逐字输出结束：把还没推的那点推出去并标 done。discard：这一轮失败了，客户端丢掉草稿。"""
+        with self._lock:
+            d = self._drafts.pop(ctx.id, None)
+        if d is None:
+            return
+        if not discard:
+            ctx.stream_id = d["stream_id"]
+        self._publish_delta(ctx, agent, d["stream_id"], d["sent"], d["text"][d["sent"]:], done=True, discarded=discard)
+
+    def _publish_delta(self, ctx: ExecContext, agent: AgentNode, stream_id: str, offset: int, text: str,
+                       done: bool, discarded: bool = False) -> None:
+        """临时事件（EventBus.publish）：不编序号、不落库、不能补发；推给谁同实时过程（event_view，sees_process live）。"""
+        self.bus.publish("message.delta", context=ctx.kind, context_id=ctx.id, agent_id=agent.id,
+                         conversation_id=ctx.conversation_id, stream_id=stream_id, offset=offset, text=text,
+                         done=done, discarded=discarded)
 
     def _record_usage(self, ctx: ExecContext, agent: AgentNode, res: RunResult, started: float,
                       offline: bool = False, measured: dict[str, int] | None = None) -> None:
@@ -10285,6 +10330,8 @@ class Network:
                     if seat_id(conv_id, a) in self._running
                     and self.sees_process(self.store.agents.get(a), actor, conv, live=True)}
             running = [a for a in conv.seats if seat_id(conv_id, a) in self._running]
+            typing = {a: {"stream_id": x["stream_id"], "text": x["text"]} for a in conv.seats
+                      if (x := self._drafts.get(seat_id(conv_id, a))) is not None and a in live}  # 同实时过程的可见性
             approvals = [{**a.to_dict(), "can_decide": actor is None or a.owner_id in (None, actor)}
                          for a in self.store.approvals.values() if a.conversation_id == conv_id and a.status == "pending"
                          and (actor is None or a.owner_id in (None, actor))]
@@ -10297,6 +10344,7 @@ class Network:
                                  if r.conversation_id == conv_id and self.can_see_request(r, actor)],
                     "seq": self.bus.last_seq,  # 这份快照对应的事件序号：GET /api/events?since= 从这里接，不漏
                     "approvals": approvals, "members": self._members(conv), "live": live, "running": running,
+                    "typing": typing,  # 正在逐字输出、还没说完的那一段：中途连上的人先拿到已有部分，再接 message.delta
                     "stoppable": [a for a in live if a in mine],  # 看得到过程的人不一定能终止：只有 can_watch 的人
                     "questions": [{**self.question_view(q), "can_answer": actor is None or q.target_user_id == actor}
                                   for q in self.store.questions.values()
@@ -10438,7 +10486,7 @@ class Network:
                 t = self.store.tasks[task_id]
                 if not self.can_see_task(t, actor):
                     return None
-                if ev_type in ("run.progress", "runtime.invoke", "tool.call", "run.retry", "run.stopping",
+                if ev_type in ("run.progress", "message.delta", "runtime.invoke", "tool.call", "run.retry", "run.stopping",
                                "skills.shadowed", "connector.suggested"):  # 执行过程：执行方所有者
                     a = self.store.agents.get(t.delegatee_id or "")
                     return data if a is None or self.can_watch(a, actor, task=t) else None
@@ -10449,7 +10497,7 @@ class Network:
                 a = self.store.agents.get(agent_id)
                 if c is not None and not self.can_see_conv(c, actor):
                     return None
-                if ev_type == "run.progress" and c is not None:
+                if ev_type in ("run.progress", "message.delta") and c is not None:
                     return data if self.sees_process(a, actor, c, live=True) else None
                 return data if a is None or (self.can_watch(a, actor, c) if c is not None else self.can_use_agent(a, actor)) \
                     else None
@@ -10774,6 +10822,7 @@ def _safe(key: str) -> str:
 
 
 MAX_STEPS = 200  # 单轮最多保留的过程条目
+DELTA_FLUSH_S = 0.08  # 逐字输出至少攒这么久才推一次 message.delta（一个字一条会把连接和浏览器压垮）
 STATUS_LOG = 32  # 每个对话记下的最近几次状态变化（事件流 until=idle 判断 since 那一刻在不在忙）
 
 

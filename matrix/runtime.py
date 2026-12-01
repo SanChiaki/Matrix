@@ -840,6 +840,14 @@ class ScriptCall:
         """模拟运行中途输出的文本（DSH 的 text 事件）。"""
         self._emit({"type": "text", "text": text})
 
+    def stream(self, *pieces: str, end: bool = True) -> None:
+        """模拟逐字输出：每一块是一个 text_delta；end 时再报整段的 text（一段说完）。
+        end=False 模拟运行时只报 final、不报最后那段 text 的情形。"""
+        for p in pieces:
+            self._emit({"type": "text_delta", "text": p})
+        if end:
+            self._emit({"type": "text", "text": "".join(pieces)})
+
     def use(self, tool: str, input: dict[str, Any] | None = None, result: Any = "ok") -> None:
         cid = f"call-{len(self.events)}"
         self._emit({"type": "tool_call", "callId": cid, "tool": tool, "input": input or {}})

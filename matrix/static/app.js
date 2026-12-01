@@ -534,7 +534,21 @@ function replaySteps(c) {
     if (e.conv === c.id && e.seq > (c.seq ?? 0) && c.live?.[e.aid]) mergeStep(c.live[e.aid], e.step);
 }
 
+// 逐字输出（临时事件，seq 为 null）：只更新打开着的对话里那个 Agent 的草稿，不碰续接点、不整个重拉。
+// offset 对不上（错过了几批）就重拉一次对话，以服务端的草稿为准
+function onDelta(d) {
+  if (d.context !== "seat" || !chatShown() || S.conv?.id !== d.conversation_id || !S.conv.live) return;
+  const typing = (S.conv.typing ||= {});
+  const cur = typing[d.agent_id];
+  if (d.done) delete typing[d.agent_id];  // 这一段说完：内容接着出现在过程里（run.progress）或回复里
+  else if (cur && cur.stream_id === d.stream_id && cur.text.length === d.offset) cur.text += d.text;
+  else if (d.offset === 0) typing[d.agent_id] = { stream_id: d.stream_id, text: d.text };
+  else { scheduleConv(); return; }
+  scheduleThread();
+}
+
 function onEvent(ev) {
+  if (ev.seq == null) { if (ev.type === "message.delta") onDelta(ev.data); return; }
   S.seq = ev.seq;  // 事件流按序到达：最后收到的就是续接点（服务重启后序号会从头计）
   const d = ev.data;
   if (ev.type === "task.created" || ev.type === "task.updated") {
@@ -555,8 +569,10 @@ function onEvent(ev) {
     return;
   }
   // 某个 Agent 的这一轮发言到了：它的实时过程就此结束，下一轮的第一步重拉一次，不接在这一轮后面
-  if (ev.type === "message.added" && d.message?.agent_id && S.conv?.id === d.conversation_id && S.conv.live)
+  if (ev.type === "message.added" && d.message?.agent_id && S.conv?.id === d.conversation_id && S.conv.live) {
     delete S.conv.live[d.message.agent_id];
+    if (S.conv.typing) delete S.conv.typing[d.message.agent_id];  // 回复到了：打字中的草稿换成正式消息
+  }
   if (ev.type === "request.updated") {
     if (S.view === "board") loadBoard();
     if (chatShown() && d.conversation_id === S.convId) scheduleConv();
@@ -3448,7 +3464,7 @@ function renderThread() {
     const pending = c.tasks.filter((t) => !t.parent_task_id && !assigned.has(t.id) && t.delegator_id === aid).map((t) => t.id);
     items.push(`<li class="msg agent">${avatar(who?.name, "sm")}<div class="content"><div class="who"><b>${esc(who?.name)}</b>运行中
       ${(c.stoppable || []).includes(aid) ? `<button type="button" class="ghost sm stop-run" data-agent="${esc(aid)}" title="终止这一轮；会话保留，之后可以点“继续”接着做">停止</button>` : ""}</div>
-      ${stepsHtml(live, true)}${pending.length ? `<div class="delegs">${treeOf(pending)}</div>` : ""}
+      ${stepsHtml(live, true)}${c.typing?.[aid]?.text ? `<div class="body md typing-text" aria-live="polite">${renderMarkdown(c.typing[aid].text)}</div>` : ""}${pending.length ? `<div class="delegs">${treeOf(pending)}</div>` : ""}
       <span class="typing" aria-label="处理中"><i></i><i></i><i></i></span></div></li>`);
   });
   const th = $("#thread"), atBottom = th.scrollHeight - th.scrollTop - th.clientHeight < 80;

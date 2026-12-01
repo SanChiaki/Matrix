@@ -195,6 +195,7 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | `steps` | object[] | `agent`：这一轮的过程：`{kind: text, text}`（中途的话）、`{kind: tool, tool, brief, status}`（工具名与一行输入摘要，没有工具输出）。看得到这个会话的人都拿得到（群聊是项目的全部参与者，项目会话是开会话的人）；端侧 Agent、外部平台 Agent（公共的除外）在有别人的项目里，以及所有者确认后才发出的回复，只有 Agent 的所有者拿得到，别人是 `[]` |
 | `task_ids` | string[] | `agent`：这一轮里它发起的委托 |
 | `answers` | string? | `user`：这条消息回答了哪个提问（提问 id） |
+| `stream_id` | string? | `agent`：这条回复逐字输出时的 id（同 `message.delta` 的 `stream_id`）；没有逐字输出时为 `null` |
 | `reply_to` | string[] | `agent` / `system`：这一轮在回答哪些人的消息（用户消息 id）。委托交回后汇总的那条、续接的那一轮沿用原来的；按问题取回答就找 `reply_to` 里有那条消息 id 的 `role: agent` 消息 |
 | `ts` | number | 时间 |
 
@@ -662,6 +663,7 @@ curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=1042&until=idle" $A
 | `running` | string[] | 这一刻正在回答的 Agent id |
 | `live` | object | `{Agent id: 过程条目[]}`：正在回答的 Agent 这一轮到目前为止的过程（同消息的 `steps`）；只含这个用户看得到过程的那些 |
 | `stoppable` | string[] | 这个用户能终止的正在回答的 Agent（`POST …/seats/{agent_id}/stop`）：只有 Agent 的所有者，公共 Agent 是这一轮的调用方 |
+| `typing` | object | `{Agent id: {stream_id, text}}`：正在逐字输出、还没说完的那一段（同 `live` 的可见性）。中途连上时先显示它，再接 `message.delta` |
 | `questions` | 提问对象[] | 这个会话里等这个用户回答的提问；每项另有 `can_answer` |
 | `senders` | object | `{用户 id: 邮箱}`：消息里出现过的发送人 |
 | `seq` | integer | 这份详情对应的事件序号：用 `GET /api/events?conversation=<id>&since=<seq>` 接着收，不漏（最多重复一条，按 `id` 去重） |
@@ -751,45 +753,91 @@ Agent 运行中向人提了问题（提问对象，`status=pending`）时，它�
 
 #### `GET /api/events`：订阅这个用户看得到的事件
 
-一条长连接，`text/event-stream`。
+一条长连接（SSE，`text/event-stream`）：这个用户看得到的事件一发生就推过来。会话相关的用法与时序图见 [conversation-api.md](conversation-api.md)。
 
 **查询参数**
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `since` | integer | 否（`0`：从服务还留着的最早一条开始补） | 从这个序号之后开始推。断线重连时填最后收到的 `seq`；只想要新的，取 `GET /api/network`、`GET /api/conversations/{conv_id}` 或发消息返回的 `seq` |
-| `conversation` | string，可以给多个，最多 20 | 否（不给 = 全部） | 只推这些会话的事件：消息、会话状态、会话里 Agent 的过程、这些会话发出的委托（都只推这个用户本来就看得到的）。有一个看不到就 404 |
-| `until` | `idle` | 否 | 只能和**一个** `conversation` 一起用：这个会话回到 `idle`（这一轮连同委托都做完）或被删时，服务端推完那条就关流 |
+| `since` | integer | 否（`0`：从服务还留着的最早一条补起） | 从这个序号之后开始推。只想要新的，取 `GET /api/network`、`GET /api/conversations/{conv_id}` 或发消息返回的 `seq`；断线重连时填最后收到的那条**正式事件**的 `seq` |
+| `conversation` | string，可以给多个，最多 20 | 否（不给 = 这个用户的全部事件） | 只推这些会话的事件：消息、会话状态、会话里 Agent 的过程与逐字输出、这些会话发出的委托与提问（都只推这个用户本来就看得到的）。有一个看不到就 404 |
+| `until` | `idle` | 否 | 只能和**一个** `conversation` 一起用：这个会话做完（回到 `idle`）或被删时，服务端推完那条就关流 |
 
-**请求头**：也认标准的 `Last-Event-ID`（有它时优先于 `since`）。
+**请求头**：认标准的 `Last-Event-ID`（断线重连时浏览器自动带上），有它时优先于 `since`。
 
-**返回** 200：事件一条一条到，每条：
+**返回** 200：流的第一行是 `retry: 2000`（断线后 2 秒重连），之后事件一条一条到。事件分两种：
+
+| | 正式事件 | 临时事件 |
+|---|---|---|
+| 是哪些 | 除 `message.delta` 外的全部 | `message.delta`（逐字输出） |
+| `seq` | 整数，全站递增 | `null` |
+| SSE 的 `id:` 行 | 有，等于 `seq` | 没有 |
+| 断线重连能不能补 | 能：`since` / `Last-Event-ID` 之后的都补 | 不能：只推连上之后的，断线期间的丢了就丢了 |
+| 落库 | 接了数据库存储时落库 | 不落库 |
 
 ```
-id: 132
-data: {"seq": 132, "type": "message.added", "ts": 1795677856.27, "data": {"conversation_id": "conv-…", "message": {…}}}
+retry: 2000
+
+id: 1061
+data: {"seq": 1061, "type": "conversation.updated", "ts": 1795678002.2, "data": {"conversation": {"id": "conv-fdfe42ba", "status": "thinking", ...}}}
+
+data: {"seq": null, "type": "message.delta", "ts": 1795678004.1, "data": {"conversation_id": "conv-fdfe42ba", "stream_id": "st-7c1a90e2", "offset": 0, "text": "打车费凭", ...}}
+
+data: {"seq": null, "type": "message.delta", "ts": 1795678004.2, "data": {"conversation_id": "conv-fdfe42ba", "stream_id": "st-7c1a90e2", "offset": 4, "text": "发票和行程单报销", ...}}
+
+id: 1068
+data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conversation_id": "conv-fdfe42ba", "message": {"role": "agent", "stream_id": "st-7c1a90e2", ...}}}
+
+: keepalive
 ```
+
+每条事件的外层：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `seq` | integer | 序号，递增 |
-| `type` | string | 事件类型，见下表 |
-| `ts` | number | 时间 |
-| `data` | object | 随类型而定 |
+| `seq` | integer? | 正式事件的序号；临时事件是 `null` |
+| `type` | string | 事件类型，见“事件参考” |
+| `ts` | number | 事件发生的时间 |
+| `data` | object | 随类型而定，已按这个用户能看的过滤、裁剪 |
 
-- 每个用户一条连接（请求头里替谁，收到的就是谁的事件）。
-- 15 秒没有事件时发一行注释（`: keepalive`）保活；代理不要缓冲这条路径。
-- 服务重启后序号从头计：重连后收到的 `seq` 比手里的小是正常的，以 `GET /api/conversations/{conv_id}` 对一次。
-- 回答不是逐字流式的：一轮结束时整条到。委托出去时 Agent 可能先回一条（“已交给…”），委托回来再回一条：以 `idle` 为准。
-- 不带 `since` 时会从头补发，按会话过滤也一样（补的是这个会话的历史）：只想要新的就带上 `seq`。
-- `until=idle` 以 `since` 那一刻为准：那时会话在忙（上一条还在答），下一个 `idle` 就关流；那时空闲，要先见到它忙（`thinking` / `waiting`）再回到 `idle` 才关。
+**续接**
+
+- 续接点只记**正式事件**的 `seq`：遇到 `seq` 为 `null` 的事件跳过，不要把它记成最后收到的序号（否则下次重连会带上空的 `since`）。浏览器的 `EventSource` 自己处理：临时事件没有 `id:` 行，`Last-Event-ID` 保持上一条正式事件的。
+- 为什么临时事件没有序号：逐字输出一秒十几条，进了序列会挤掉内存缓冲里要补的正式事件、写满事件表；它也不需要补，一段说完的完整内容在过程（`run.progress`）和回复（`message.added`）里，中途连上的用会话详情的 `typing` 补上。
+- 不带 `since` 时从头补发（按会话过滤也一样，补的是这个会话的历史）：只想要新的就带上 `seq`。
+- 服务重启后序号从头计：手里的序号比服务端当前的还大时会从头补发，以 `GET /api/conversations/{conv_id}` 对一次，用它的 `seq` 接着收。
+
+**过滤**
+
+- 请求头里替谁调，收到的就是谁看得到的事件；每个用户一条连接。谁收得到哪种事件见“事件参考”。
+- 带 `conversation` 时，先按事件属于哪个会话筛，再按人过滤；委托、提问归到发起它的那个会话。
+
+**`until=idle`**
+
+- 以 `since` 那一刻的状态为准：那时会话在忙（上一条还在答），下一个 `idle` 就关流；那时空闲，要先见到它忙（`thinking` / `waiting`）再回到 `idle` 才关。
   发消息后先到的那条 `conversation.updated`（项目会话自动起标题）不会让它提前关流。
-- `conversation.updated` 里的会话对象是**推送那一刻**的样子（补发的旧事件也是），不是事件发生时的；判断这一轮做完用 `until=idle` 关流，或看最后一条。
-- 浏览器的 `EventSource` 在服务端关流后会自己重连：用 `until=idle` 时收到 `idle` 那条就调 `close()`。后端调用不受影响。
+- `waiting` 也算忙：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮时，都不会关流。
+- 发消息返回的 `mentions` 是 `[]` **而且** `answers` 是 `null` 时没人接，等不到 `idle`，不要等。
+- 浏览器的 `EventSource` 在服务端关流后会自己重连：收到 `idle` 那条就调 `close()`。后端调用不受影响。
 
-**错误**：404（`conversation` 里有看不到的会话）；422（`until` 不是 `idle`，或 `until` 没带、带了几个 `conversation`）。
+**其他**
 
-“发一条、等它做完”的用法：
+- 这条连接 15 秒没推东西时发一行注释 `: keepalive` 保活；反向代理不要缓冲这条路径（[reverse-proxy.md](reverse-proxy.md)）。
+- 回答在一轮结束时整条到（`message.added`）。委托出去时 Agent 可能先回一条（“已交给…”），委托回来再回一条：以 `idle` 为准，按 `reply_to` 对到问题。
+- 会逐字输出的 Agent（现在是外部平台 Agent）另外推 `message.delta`：按 `stream_id` + `offset` 拼起来显示，回复到了用它换掉（结构见事件参考）。
+- `conversation.updated` 里的会话对象是**推送那一刻**的样子（补发的旧事件也是），不是事件发生时的；判断做完用 `until=idle` 关流，或看最后一条。
+
+**错误**
+
+| 状态码 | `detail` | 情况 |
+|---|---|---|
+| 404 | `unknown conversation …` | `conversation` 里有看不到的会话 |
+| 422 | `until=idle 要和一个 conversation 一起用` | 带了 `until`，却没带或带了几个 `conversation` |
+| 422 | | `until` 不是 `idle`；`conversation` 超过 20 个 |
+
+**用法**
+
+发一条、等它做完：
 
 ```bash
 SEQ=$(curl -s -X POST $MATRIX/api/conversations/conv-fdfe42ba/messages $AUTH -H "Content-Type: application/json" \
@@ -797,12 +845,14 @@ SEQ=$(curl -s -X POST $MATRIX/api/conversations/conv-fdfe42ba/messages $AUTH -H 
 curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=$SEQ&until=idle" $AUTH
 ```
 
-业务系统通常只需要这几种（标“稳定”），别的类型忽略即可：`message.added`、`conversation.updated`、`run.progress`、`question.updated`；
-管项目、设备时再加 `project.*`、`agent.*`、`device.*`、`task.*`。每种的完整结构见下面的“事件参考”。
+订阅这个用户的全部事件（断线后从最后一条正式事件接着收）：
 
 ```bash
 curl -N "$MATRIX/api/events?since=131" $AUTH
 ```
+
+业务系统通常只需要这几种（标“稳定”），别的类型忽略即可：`message.added`、`conversation.updated`、`run.progress`、`question.updated`，
+做打字机效果再加 `message.delta`；管项目、设备时再加 `project.*`、`agent.*`、`device.*`、`task.*`。每种的完整结构见下面的“事件参考”。
 
 #### 事件参考
 
@@ -812,7 +862,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `seq` | integer | 序号，全站递增（不是每个用户各自计）；也是 SSE 的 `id:` 行，断线重连时带它 |
+| `seq` | integer? | 正式事件的序号，全站递增（不是每个用户各自计），也是 SSE 的 `id:` 行，断线重连时带它；临时事件 `message.delta` 是 `null`、没有 `id:` 行 |
 | `type` | string | 事件类型 |
 | `ts` | number | 事件发生的时间（Unix 秒） |
 | `data` | object | 随类型而定；已经按“这个用户能看什么”过滤、裁剪过 |
@@ -858,6 +908,33 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
                    "blocked": false, "message_count": 4, "last_message": "打车费凭发票……", "seats": {},
                    "created_at": 1795677856.26, "updated_at": 1795678011.3}}}
 ```
+
+**`message.delta`**（稳定）：Agent 正在逐字输出的一段又多了几个字，做打字机效果用。
+
+这是**临时事件**：不进事件序列（`seq` 是 `null`，SSE 里没有 `id:` 行，不影响 `Last-Event-ID` 续接）、不落库、不能补发。
+断线期间的就丢了，重连后以会话详情的 `typing` 补上；一段说完以后，内容照常出现在过程（`run.progress` 的 `text` 一步）和回复（`message.added`）里，**以它们为准**。
+
+谁收得到：同 `run.progress`（看得到这个对话里过程的人；端侧 Agent、非公共的外部平台 Agent 在有别人的项目里，以及读过越界资料的那一轮，只给 Agent 的所有者）。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `context` / `context_id` | string | 同运行事件：`seat` + `<conv_id>/<agent_id>`，或 `task` + 委托 id |
+| `agent_id` | string | 哪个 Agent |
+| `conversation_id` | string | 所在对话 |
+| `stream_id` | string | 这一段输出的 id（`st-…`）。这一轮的回复（`message.added`）带着最后一段的 `stream_id`，客户端据此用正式消息换掉打字中的那段 |
+| `offset` | integer | 这一批之前已经推了多少字：等于客户端手里这段的长度才接上；对不上（错过了几批）就重新 `GET` 会话详情 |
+| `text` | string | 这一批新增的字（攒了约 80 毫秒，不是一个字一条） |
+| `done` | boolean | 这一段说完了：之后这段内容在过程或回复里，客户端把打字中的那段去掉 |
+| `discarded` | boolean | 这一轮失败了：打字中的那段不会成为回复，去掉 |
+
+```json
+{"seq": null, "type": "message.delta", "ts": 1795678005.2, "data": {
+  "context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe",
+  "conversation_id": "conv-fdfe42ba", "stream_id": "st-7c1a90e2", "offset": 6, "text": "和行程单报销，",
+  "done": false, "discarded": false}}
+```
+
+哪些 Agent 有逐字输出：外部平台 Agent（平台推 `delta` 的）。云侧与端侧 dsh、端侧 Claude Code、Codex 驱动现在只报整段，没有 `message.delta`，回复照常整条到。
 
 **`conversation.deleted`**（稳定）：对话被删了。
 

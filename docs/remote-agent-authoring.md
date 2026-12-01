@@ -51,6 +51,8 @@ corp-ai = "matrix_corp_ai:Driver"
 - `describe(spec, agent, headers) -> {"name", "description"}`：添加时读名片。
 - `chat(spec, agent, message, session_id, headers)`：生成事件。**`{"type": "session", "id": ...}` 必须最先**，之后
   `{"type": "delta", "text"}`、`{"type": "tool", "name", "input"}`、`{"type": "done", "text"}`（最终回复）、`{"type": "error", "message"}`。
+  `delta` 是逐字的增量：Matrix 把它推成打字机效果（`message.delta`），连续的 `delta` 攒成一段，到下一个 `tool`、`file`、`done`
+  或 `error` 时作为一条过程；所以平台按生成的节奏推 `delta` 就好，不用自己攒。
   连接失败抛 `PlatformError`。`headers` 里已经有平台凭证和调用方授权，原样带上。
 - `interrupt(spec, session_id, headers)`：中断会话。
 

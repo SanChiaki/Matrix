@@ -381,7 +381,9 @@ curl -o 核对结论.md "$MATRIX/api/tasks/task-5e21/files/%E6%A0%B8%E5%AF%B9%E7
 | `since` | 查询 | integer | 否 | 从这个序号之后推：填对话详情或 `GET /api/network` 的 `seq` |
 | `Last-Event-ID` | 请求头 | | 否 | 断线重连 |
 
-**出参**：`text/event-stream`，每条 `{seq, type, ts, data}`。任务全览用得到的事件：
+**出参**：`text/event-stream`，每条 `{seq, type, ts, data}`。正式事件带 `id:` 行、`seq` 是整数；逐字输出 `message.delta` 是临时事件，
+没有 `id:` 行、`seq` 为 `null`、不能补发，续接点只记正式事件的 `seq`（完整说明见 [api-for-business-systems.md](api-for-business-systems.md) 的 `GET /api/events`）。
+任务全览用得到的事件：
 
 | `type` | `data` | 用来更新什么 | 谁收得到 |
 |---|---|---|---|
@@ -389,7 +391,8 @@ curl -o 核对结论.md "$MATRIX/api/tasks/task-5e21/files/%E6%A0%B8%E5%AF%B9%E7
 | `task.created` / `task.updated` | `task`（委托摘要） | 委托树：新节点、状态、摘要 | 委托两端的所有者 |
 | `message.added` | `conversation_id`、`message` | 接任务的 Agent 的回答（`reply_to`、`task_ids`、`steps`）、任务登记 / 交付 / 验收记录 | 看得到对话的人 |
 | `run.progress` | `context`、`context_id`、`agent_id`、`conversation_id`、`step` | `context: seat`：接任务的 Agent 正在做什么；`context: task`：某个委托的执行方正在做什么（`context_id` 是委托 id） | seat：看得到过程的人；task：执行方的所有者 |
-| `conversation.updated` | `conversation` | 对话状态：`waiting` 表示还有委托没回来 | 看得到对话的人 |
+| `message.delta` | `context`、`context_id`、`agent_id`、`conversation_id`、`stream_id`、`offset`、`text`、`done`、`discarded` | 某个 Agent 正在逐字说的话（`context: task` 时是委托的执行方）；说完后整段出现在 `run.progress` 和回复里 | 同 `run.progress` |
+| `conversation.updated` | `conversation` | 对话状态：`waiting` 表示还有没做完的工作（委托还在做、已交付待委托方验收、通知还在收件箱里） | 看得到对话的人 |
 | `question.updated` | `question` | Agent（含委托里的执行方）停下来问人 | 问题交给的人、提问 Agent 的所有者 |
 
 ```bash
