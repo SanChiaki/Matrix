@@ -236,3 +236,55 @@ def test_reply_target_rules(tmp_path: Path):
     t = next(iter(net.store.tasks.values()))
     assert t.reply_to and "reply_to" not in t.to_dict() and "reply_to" not in net.task_detail(t.id, bob)
     assert t.to_dict(full=True)["reply_to"] == t.reply_to               # 保存的照样有
+
+
+def test_status_not_idle_between_delivery_and_delegator_wake(tmp_path: Path):
+    """交付先把委托标成已交付、放锁之后才通知委托方并唤醒它。委托方这一轮恰好在这中间结束时，会话不能算成 idle，
+    否则 until=idle 会在汇总回答之前关流（CI 上 macOS 偶发过）。这里在那个空档里刷一次状态。"""
+    net, alice, bob, a, b, g, chat = _net(tmp_path)
+    seen = []
+    original = net._notify_delegator
+
+    def notify(task, kind):
+        with net._lock:
+            net._running.discard(f"{chat.id}/{a.id}")  # 委托方这一轮已经结束、还没被唤醒
+        net._refresh_conv(chat.id)
+        seen.append((task.status.value, chat.status))
+        return original(task, kind)
+
+    net._notify_delegator = notify
+    net.send_message(chat.id, "@A 研究一下", background=False, actor=alice)
+    assert ("in_review", "waiting") in seen and all(st != "idle" for _, st in seen)
+    assert [m.text for m in chat.messages if m.role == "agent"][-2:] == ["已委托 B", "A 汇总完成"]
+    assert chat.status == "idle"
+
+
+def test_pending_inbox_counts_as_waiting(tmp_path: Path):
+    """收件箱里还有没处理的事、已交付还没验收的委托（且委托方没卡在失败上）就是 waiting；失败停着的不算。"""
+    from matrix.models import Delegation, Task, TaskStatus
+    net, alice, bob, a, b, g, chat = _net(tmp_path)
+    seat = net._seat(chat, a.id)
+    t = Task(id="task-review01", conversation_id=chat.id, project_id=g.id, delegator_id=a.id, delegatee_id=b.id,
+             parent_task_id=None, depth=1, status=TaskStatus.IN_REVIEW,
+             delegation=Delegation(mission="m", authority=[], constraints=[], expected_outcome="e"))
+    with net._lock:
+        net.store.tasks[t.id] = t
+    net._refresh_conv(chat.id)
+    assert chat.status == "waiting"                                     # 已交付、还没验收
+    with net._lock:
+        seat.blocked = "运行失败"
+    net._refresh_conv(chat.id)
+    assert chat.status == "idle"                                        # 委托方停在失败上：等人
+    with net._lock:
+        seat.blocked = None
+        t.status = TaskStatus.COMPLETED
+    net._refresh_conv(chat.id)
+    assert chat.status == "idle"
+    with net._lock:
+        seat.inbox.append({"kind": "delivered", "task_id": "task-x"})
+    net._refresh_conv(chat.id)
+    assert chat.status == "waiting"
+    with net._lock:
+        seat.blocked = "运行失败"
+    net._refresh_conv(chat.id)
+    assert chat.status == "idle"

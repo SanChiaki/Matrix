@@ -3437,8 +3437,8 @@ function renderThread() {
     ${approvalBody(ap, ap.can_decide)}</div></div></li>`));
   (c.questions || []).forEach((q) => items.push(`<li class="msg proposal"><div class="content"><div class="proposal-card approval-card question-card">
     ${questionBody(q, q.can_answer)}</div></div></li>`));
-  if (c.status === "waiting") {
-    const open = c.tasks.filter((t) => t.status === "running" && !t.parent_task_id);
+  const open = c.tasks.filter((t) => t.status === "running" && !t.parent_task_id);
+  if (c.status === "waiting" && open.length) {  // waiting 也可能是交付已到、委托方下一轮还没开始：那时不列“等 0 个委托”
     items.push(`<li class="msg system"><div class="content"><div class="body">等 ${open.length} 个委托回报：
       ${open.map((t) => `${esc(aname(t.delegator_id))} → ${esc(aname(t.delegatee_id))}`).join("、")}。结果到了会自动唤醒委托方，你也可以继续发消息。</div></div></li>`);
   }

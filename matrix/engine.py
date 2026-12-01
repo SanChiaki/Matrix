@@ -5347,15 +5347,31 @@ class Network:
         return t.conversation_id if t else None
 
     def _refresh_conv(self, conv_id: str | None) -> None:
-        """对话状态：thinking（有席位在跑一轮）> waiting（还有进行中的委托）> idle。"""
+        """对话状态：thinking（有席位在跑一轮）> waiting（还有没做完的工作）> idle。
+        没做完的工作：进行中的委托；已交付、委托方还没验收的委托；席位收件箱里还没处理的事。后两种是为了两轮之间不闪成 idle：
+        交付是先把委托标成已交付、放锁之后才把通知放进委托方的收件箱并唤醒它，委托方这一轮恰好在这中间结束时，
+        既没有席位在跑、委托也不算进行中（事件流 until=idle 会因此在汇总回答之前关流）。
+        委托方停在失败上（等人续接）时，它名下已交付的委托和它的收件箱都不算：那是等人，不是在做。"""
         with self._lock:
             conv = self.store.conversations.get(conv_id or "")
             if conv is None:
                 return
+
+            def unfinished(t: Task) -> bool:
+                if t.status in (TaskStatus.RUNNING, TaskStatus.WAITING):
+                    return True
+                if t.status != TaskStatus.IN_REVIEW:
+                    return False
+                if t.parent_task_id:  # 委托方是上一级委托：它还在做才算
+                    parent = self.store.tasks.get(t.parent_task_id)
+                    return parent is not None and parent.status == TaskStatus.RUNNING
+                seat = conv.seats.get(t.delegator_id)
+                return seat is not None and not seat.blocked
+
             if any(seat_id(conv.id, a) in self._running for a in conv.seats):
                 status = "thinking"
-            elif any(t.conversation_id == conv.id and t.status in (TaskStatus.RUNNING, TaskStatus.WAITING)
-                     for t in self.store.tasks.values()):
+            elif any(t.conversation_id == conv.id and unfinished(t) for t in self.store.tasks.values()) \
+                    or any(s.inbox and not s.blocked for s in conv.seats.values()):
                 status = "waiting"
             else:
                 status = "idle"
