@@ -762,7 +762,7 @@ SSE 事件对照：
 | 旧事件 | 旧数据 | 新事件 | 新数据 / 怎么认 |
 |---|---|---|---|
 | `session`（第一条） | `{session_id}` | 没有 | 会话 id 来自请求 1；流的起点用请求 2 的 `seq` |
-| `delta` | `{text}`：入口 Agent 逐段的话 | 没有逐字流 | 回答在一轮结束时整条到 |
+| `delta` | `{text}`：入口 Agent 逐段的话 | `message.delta` | `data.text` 是这一批新增的字，按 `stream_id` 拼；`seq` 为 `null`、不能补发。现在只有外部平台 Agent 有，其余 Agent 的回答在一轮结束时整条到 |
 | `done` | `{text}`：完整回答 | `message.added` + `conversation.updated`（`idle`）+ 关流 | `message.role == "agent"` 且 `message.reply_to` 里有这条问题的 id 的那几条（委托时可能先有一条“已交给…”）；`idle` 才算做完 |
 | `tool` | `{name, input: {brief}}` | `run.progress`（`step.kind == "tool"`） | `step.tool`、`step.brief`；委托里执行方的工具只给委托两端的所有者 |
 | `progress`（`kind: text`） | 执行方中途的话 | `run.progress`（`step.kind == "text"`） | 会话里 Agent 中途的话照推 |
@@ -812,7 +812,7 @@ SSE 事件对照：
 | 收件目录 | `inbox`：服务里 `publish_file` 只能写进这里 | 没有。Agent 写的东西在它的工作目录里；给人用 `send_file`（附在回复上），进档案用档案工具 |
 | 公开服务 | `public: true`：所有登录用户都能用 | 没有。业务系统在用户第一次进来时替他做一次邀请 + 接受 |
 | 服务用量 | 按服务看会话数、轮数、失败、token、按调用方汇总 | 没有按项目的用量。管理员在管理后台按用户、按模型看；公共 Agent 的维护人看它的用量 |
-| 逐字流式回答 | `/svc` 的 `delta` | 没有。回答在一轮结束时整条到；过程（工具、中途的话）照推 |
+| 逐字流式回答 | `/svc` 的 `delta` | 部分替代：会逐字输出的 Agent（现在是外部平台 Agent）在事件流里推 `message.delta`；其余的回答在一轮结束时整条到 |
 | 心跳里的“谁还在做” | `heartbeat` 的 `working` | 没有。看会话详情的 `running`，或事件里的 `waiting` |
 | 一个请求等到做完 | `/svc/…/chat` 同一个响应里等，最多 15 分钟 | 两步：发消息拿 `seq`，再 `GET /api/events?…&until=idle` |
 | 读者中断主持人的 Agent | 调用方能中断自己的服务会话 | 只有 Agent 的所有者能停（公共 Agent 是调用方）；业务系统替主持人调 |

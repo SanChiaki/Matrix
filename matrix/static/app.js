@@ -622,7 +622,7 @@ function onEvent(ev) {
 function connect() {
   clearTimeout(S.esRetry);
   S.es?.close();
-  const es = S.es = new EventSource(`/api/events?since=${S.seq ?? S.snap.seq}&deltas=1`);
+  const es = S.es = new EventSource(`/api/events?since=${S.seq ?? S.snap.seq}`);
   es.onmessage = (m) => onEvent(JSON.parse(m.data));
   // 断开期间可能漏掉状态，重连后整体对齐一次（会连同当前对话一起重拉）。
   es.onopen = () => {

@@ -1,5 +1,5 @@
 """逐字输出（打字机效果）：运行时的 text_delta → 临时事件 message.delta（不进事件序列、不落库）、草稿、可见性、
-回复的 stream_id、GET /api/events?deltas=1。"""
+回复的 stream_id、GET /api/events 里的 message.delta。"""
 from __future__ import annotations
 
 import json
@@ -90,8 +90,8 @@ def test_failed_round_discards_the_draft(tmp_path: Path):
     assert not net._drafts
 
 
-def test_events_stream_deltas_only_when_asked(tmp_path: Path):
-    """GET /api/events?deltas=1 推 message.delta：没有 id 行、seq 为 null；不带 deltas 时一条也没有。"""
+def test_events_stream_includes_deltas(tmp_path: Path):
+    """GET /api/events 默认就推 message.delta：没有 id 行、seq 为 null，不影响 Last-Event-ID 续接。"""
     gate = threading.Event()
 
     def handler(call: ScriptCall) -> str:
@@ -113,7 +113,7 @@ def test_events_stream_deltas_only_when_asked(tmp_path: Path):
     seq = net.bus.last_seq
     threading.Timer(0.5, gate.set).start()
     net.send_message(chat.id, "@A 你好", actor=alice)
-    lines = read({"conversation": chat.id, "since": seq, "until": "idle", "deltas": 1})
+    lines = read({"conversation": chat.id, "since": seq, "until": "idle"})
     datas = [json.loads(x[6:]) for x in lines if x.startswith("data: ")]
     deltas = [d for d in datas if d["type"] == "message.delta"]
     assert deltas and all(d["seq"] is None for d in deltas)
@@ -122,10 +122,4 @@ def test_events_stream_deltas_only_when_asked(tmp_path: Path):
     assert len(ids) == len(datas) - len(deltas)                               # message.delta 没有 id 行
     assert any(d["type"] == "message.added" and d["data"]["message"].get("stream_id") == deltas[0]["data"]["stream_id"]
                for d in datas)
-
-    gate.clear()
-    seq = net.bus.last_seq
-    threading.Timer(0.5, gate.set).start()
-    net.send_message(chat.id, "@A 再来", actor=alice)
-    lines = read({"conversation": chat.id, "since": seq, "until": "idle"})
-    assert not any('"message.delta"' in x for x in lines)                     # 不要就不推
+    assert all(d["seq"] is not None for d in datas if d["type"] != "message.delta")

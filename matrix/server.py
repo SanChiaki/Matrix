@@ -1892,10 +1892,10 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
     @app.get("/api/events")
     async def events(request: Request, user: Me, since: int = 0,
                      conversation: list[str] = Query(default=[], max_length=20),
-                     until: Literal["idle"] | None = None, deltas: bool = False) -> StreamingResponse:
+                     until: Literal["idle"] | None = None) -> StreamingResponse:
         """这个用户看得到的事件（SSE）。conversation=…（可以给几个）：只推这些对话的事件，先按对话筛再按人过滤；
         看不到的对话 404。until=idle（只能和一个 conversation 一起用）：这个对话回到 idle（或被删）就结束。
-        deltas=1：另外推逐字输出（message.delta，临时事件）：没有 id 行、不占序号、不能补发，从连上这一刻开始。"""
+        逐字输出（message.delta）是临时事件：没有 id 行、seq 为 null、不能补发，只推连上之后的。"""
         convs = set(conversation)
         if until and len(convs) != 1:
             raise HTTPException(422, "until=idle 要和一个 conversation 一起用")
@@ -1915,10 +1915,7 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
             yield "retry: 2000\n\n"
             wrote = time.monotonic()
             while not network.bus.closed:
-                if deltas:
-                    evs, temps = await asyncio.to_thread(network.bus.wait_any, seq, tseq, 15.0)
-                else:
-                    evs, temps = await asyncio.to_thread(network.bus.wait, seq, 15.0), []
+                evs, temps = await asyncio.to_thread(network.bus.wait_any, seq, tseq, 15.0)
                 if time.monotonic() - wrote >= 15.0:  # 别处一直有事件、这条连接却没推什么时也要保活
                     yield ": keepalive\n\n"
                     wrote = time.monotonic()

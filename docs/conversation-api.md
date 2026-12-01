@@ -214,7 +214,7 @@ data: {"seq": 1043, "type": "message.added", "ts": 1795677861.02, "data": {...}}
 | `run.progress` | `context`（`seat` / `task`）、`context_id`、`agent_id`、`conversation_id`、`step` | Agent 跑了一步；`context: seat` 时 `context_id` 是 `<conv_id>/<agent_id>` | 看得到过程的人（2.5） |
 | `question.updated` | `question`（提问对象） | 有问题等这个人回答，或问题已回答、作废 | 问题交给的人、提问 Agent 的所有者 |
 | `task.created` / `task.updated` | `task`（委托摘要） | 会话里发起的委托建了、换了状态 | 委托两端的所有者 |
-| `message.delta` | `context`、`context_id`、`agent_id`、`conversation_id`、`stream_id`、`offset`、`text`、`done`、`discarded` | Agent 逐字输出（要 `deltas=1` 才推；**临时事件**：`seq` 为 `null`、没有 `id:` 行、不能补发） | 同 `run.progress` |
+| `message.delta` | `context`、`context_id`、`agent_id`、`conversation_id`、`stream_id`、`offset`、`text`、`done`、`discarded` | Agent 逐字输出（**临时事件**：`seq` 为 `null`、没有 `id:` 行、不能补发） | 同 `run.progress` |
 
 `run.progress` 的 `step` 比消息里的过程条目多一种：
 
@@ -511,7 +511,7 @@ sequenceDiagram
     participant A as Agent
     B->>M: POST /api/conversations/{conv_id}/messages {text}
     M-->>B: 200 消息（seq）
-    B->>M: GET /api/events?conversation={conv_id}&since={seq}&until=idle&deltas=1
+    B->>M: GET /api/events?conversation={conv_id}&since={seq}&until=idle
     A->>M: 逐字输出
     M-->>B: message.delta（stream_id = st-1，offset = 0，text = "打车费"）
     M-->>B: message.delta（stream_id = st-1，offset = 3，text = "凭发票和"）
@@ -880,7 +880,6 @@ curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/resume $AUTH -H "Content-Ty
 | `since` | integer | 否（`0`：从服务还留着的最早一条补起） | 从这个序号之后推。取发消息、会话详情、`GET /api/network` 返回的 `seq` |
 | `conversation` | string，可以给多个，≤20 | 否（不给 = 这个用户的全部事件） | 只推这些会话的事件：消息、状态、会话里 Agent 的过程、这些会话发出的委托与提问 |
 | `until` | `idle` | 否 | 只能和**一个** `conversation` 一起用：这个会话做完（回到 `idle`）或被删时，推完那条就关流 |
-| `deltas` | boolean | 否（`false`） | `true`：另外推逐字输出 `message.delta`（打字机效果，见 4.9） |
 
 **请求头**：标准的 `Last-Event-ID`（断线重连时带最后收到的 `id`），有它时优先于 `since`。
 

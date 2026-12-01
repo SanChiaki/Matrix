@@ -762,7 +762,6 @@ Agent 运行中向人提了问题（提问对象，`status=pending`）时，它�
 | `since` | integer | 否（`0`：从服务还留着的最早一条开始补） | 从这个序号之后开始推。断线重连时填最后收到的 `seq`；只想要新的，取 `GET /api/network`、`GET /api/conversations/{conv_id}` 或发消息返回的 `seq` |
 | `conversation` | string，可以给多个，最多 20 | 否（不给 = 全部） | 只推这些会话的事件：消息、会话状态、会话里 Agent 的过程、这些会话发出的委托（都只推这个用户本来就看得到的）。有一个看不到就 404 |
 | `until` | `idle` | 否 | 只能和**一个** `conversation` 一起用：这个会话回到 `idle`（这一轮连同委托都做完）或被删时，服务端推完那条就关流 |
-| `deltas` | boolean | 否（`false`） | `true`（`1`）：另外推逐字输出 `message.delta`，做打字机效果用。这种事件没有 `id:` 行、`seq` 是 `null`、不能补发，从连上这一刻开始推 |
 
 **请求头**：也认标准的 `Last-Event-ID`（有它时优先于 `since`）。
 
@@ -781,9 +780,10 @@ data: {"seq": 132, "type": "message.added", "ts": 1795677856.27, "data": {"conve
 | `data` | object | 随类型而定 |
 
 - 每个用户一条连接（请求头里替谁，收到的就是谁的事件）。
+- 逐字输出 `message.delta` 是**临时事件**：`seq` 是 `null`、没有 `id:` 行、不能补发。拿 `seq` 当续接点的客户端要跳过 `seq` 为 `null` 的事件，不要把它记成最后收到的序号。
 - 15 秒没有事件时发一行注释（`: keepalive`）保活；代理不要缓冲这条路径。
 - 服务重启后序号从头计：重连后收到的 `seq` 比手里的小是正常的，以 `GET /api/conversations/{conv_id}` 对一次。
-- 回答不是逐字流式的：一轮结束时整条到。委托出去时 Agent 可能先回一条（“已交给…”），委托回来再回一条：以 `idle` 为准。
+- 回答在一轮结束时整条到（`message.added`）；会逐字输出的 Agent 另外推 `message.delta`（打字机效果，见事件参考）。委托出去时 Agent 可能先回一条（“已交给…”），委托回来再回一条：以 `idle` 为准。
 - 不带 `since` 时会从头补发，按会话过滤也一样（补的是这个会话的历史）：只想要新的就带上 `seq`。
 - `until=idle` 以 `since` 那一刻为准：那时会话在忙（上一条还在答），下一个 `idle` 就关流；那时空闲，要先见到它忙（`thinking` / `waiting`）再回到 `idle` 才关。
   发消息后先到的那条 `conversation.updated`（项目会话自动起标题）不会让它提前关流。
@@ -862,7 +862,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
                    "created_at": 1795677856.26, "updated_at": 1795678011.3}}}
 ```
 
-**`message.delta`**（稳定，要 `deltas=1` 才推）：Agent 正在逐字输出的一段又多了几个字，做打字机效果用。
+**`message.delta`**（稳定）：Agent 正在逐字输出的一段又多了几个字，做打字机效果用。
 
 这是**临时事件**：不进事件序列（`seq` 是 `null`，SSE 里没有 `id:` 行，不影响 `Last-Event-ID` 续接）、不落库、不能补发。
 断线期间的就丢了，重连后以会话详情的 `typing` 补上；一段说完以后，内容照常出现在过程（`run.progress` 的 `text` 一步）和回复（`message.added`）里，**以它们为准**。
