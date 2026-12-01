@@ -120,7 +120,7 @@ def test_public_guards(tmp_path: Path):
 # ================= 服务面 =================
 def test_service_face_keeps_nothing_and_shows_process_only_to_the_caller(tmp_path: Path):
     """不变量 27：维护面写下的是公共资料，服务面只读、写了也不写回；台账不列别处；不申请外溢；
-    过程只给调用方，维护人只看用量。"""
+    过程、工作目录跟着对话走，终止、续接只给调用方，维护人只看用量。"""
     seen: dict[str, list] = {"home": [], "prompt": []}
 
     def handler(call: ScriptCall) -> str:
@@ -153,7 +153,7 @@ def test_service_face_keeps_nothing_and_shows_process_only_to_the_caller(tmp_pat
     with pytest.raises(NetworkError, match="unknown conversation"):
         net.conversation_detail(dm.id, maya)                 # 维护人看不到别人和它的私聊
 
-    # 群聊里：过程跟着对话走，群里的人（包括维护人）都看得到；工作目录、终止仍只给 @ 它的人
+    # 群聊里：过程、工作目录跟着对话走，群里的人（包括维护人）都看得到；终止、续接只给 @ 它的人
     g, chat = joint(net, ben, "maya@x.io", maya, [pub.id])
     net.send_message(chat.id, "@报销助手 帮我看看", actor=ben, background=False)
     msg = next(m for m in reversed(chat.messages) if m.role == "agent" and m.agent_id == pub.id)
@@ -161,9 +161,9 @@ def test_service_face_keeps_nothing_and_shows_process_only_to_the_caller(tmp_pat
     as_maya = next(m for m in net.conversation_detail(chat.id, maya)["messages"] if m["id"] == msg.id)
     assert as_maya["steps"] and as_maya["steps"] == next(
         m for m in net.conversation_detail(chat.id, ben)["messages"] if m["id"] == msg.id)["steps"]
-    with pytest.raises(NetworkError, match="unknown seat"):
-        net.workdir_files("seat", f"{chat.id}/{pub.id}", actor=maya)
+    assert net.workdir_files("seat", f"{chat.id}/{pub.id}", actor=maya)["files"] is not None
     assert net.workdir_files("seat", f"{chat.id}/{pub.id}", actor=ben)["files"] is not None
+    assert net.conversation_detail(chat.id, maya)["workdirs"] == [pub.id]
     progress = [e for e in net.bus.since(0) if e.type == "run.progress" and e.data.get("context_id") == f"{chat.id}/{pub.id}"]
     assert progress and all(net.event_visible(e.type, e.data, maya) for e in progress)
     assert all(net.event_visible(e.type, e.data, ben) for e in progress)

@@ -397,8 +397,6 @@ class Message:
     stream_id: str | None = None         # agent：这条回复逐字输出时的 id（message.delta 的 stream_id），没有逐字输出时为 None
     reply_to: list[str] = field(default_factory=list)  # agent / system：这一轮在回答哪些人的消息（消息 id）；
                                          # 委托交回后汇总的那一轮沿用发起委托那一轮的；定时、插件叫来看的轮次为空
-    process_private: bool = False        # agent：steps / wake 只给 private_to，不按对话放开（所有者确认后才发出的回复：
-                                         # 确认卡上只有正文，这一轮读过越界的来源，过程里可能带着它）
     claimed_by: str | None = None        # user：被插件的 route 分派给哪个成员认领（Agent id），每条只能认领一次
     answers: str | None = None           # user：这条消息回答了哪个问题（Question id）；提问的那一轮已经拿到，不再作为新消息送给它
     about: str | None = None             # event：说的是哪份资料 / 哪个技能（`file:<路径>`、`skill:<名字>`）；

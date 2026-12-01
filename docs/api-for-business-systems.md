@@ -176,7 +176,8 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | `owner_id` | string | 开会话的用户 id |
 | `status` | string | `idle` 空闲 / `thinking` 有 Agent 在回答 / `waiting` 没有 Agent 在跑，但还有没做完的工作：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮 |
 | `archived` | boolean | 已归档（只读） |
-| `blocked` | boolean | 有 Agent 上一轮失败了、还没接着做 |
+| `blocked` | boolean | 有 Agent 上一轮失败了、还没接着做（看得到会话的人都看得到） |
+| `resumable` | string[] | 其中这个用户能续接的 Agent（@ 它的人） |
 | `message_count` | integer | 这个用户看得到的消息数 |
 | `last_message` | string | 最后一条消息的前 120 个字符 |
 | `created_at` / `updated_at` | number | 创建、最近变动的时间 |
@@ -192,7 +193,7 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | `user_id` | string? | `user`：哪个用户发的 |
 | `mentions` | string[] | `user`：这条消息实际交给了哪些 Agent |
 | `attachments` | 附件说明[] | 带的文件（人传的、Agent 发的） |
-| `steps` | object[] | `agent`：这一轮的过程：`{kind: text, text}`（中途的话）、`{kind: tool, tool, brief, status}`（工具名与一行输入摘要，没有工具输出）。看得到这个会话的人都拿得到（群聊是项目的全部参与者，项目会话是开会话的人）；端侧 Agent、外部平台 Agent（公共的除外）在有别人的项目里，以及所有者确认后才发出的回复，只有 Agent 的所有者拿得到，别人是 `[]` |
+| `steps` | object[] | `agent`：这一轮的过程：`{kind: text, text}`（中途的话）、`{kind: tool, tool, brief, status}`（工具名与一行输入摘要，没有工具输出）。看得到这个会话的人都拿得到（群聊是项目的全部参与者，项目会话是开会话的人），没有例外 |
 | `task_ids` | string[] | `agent`：这一轮里它发起的委托 |
 | `answers` | string? | `user`：这条消息回答了哪个提问（提问 id） |
 | `stream_id` | string? | `agent`：这条回复逐字输出时的 id（同 `message.delta` 的 `stream_id`）；没有逐字输出时为 `null` |
@@ -553,7 +554,7 @@ curl -X POST $MATRIX/api/projects/prj-2ed74cc5/sessions $AUTH -H "Content-Type: 
 
 ```json
 {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe",
- "title": "差旅报销", "owner_id": "user-05730ea0", "status": "idle", "archived": false, "blocked": false,
+ "title": "差旅报销", "owner_id": "user-05730ea0", "status": "idle", "archived": false, "blocked": false, "resumable": [],
  "message_count": 0, "last_message": "", "created_at": 1795677856.26, "updated_at": 1795677856.26}
 ```
 
@@ -662,8 +663,9 @@ curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=1042&until=idle" $A
 | `members` | string[] | 这个会话里能 @ 的 Agent id（默认回答成员排第一） |
 | `running` | string[] | 这一刻正在回答的 Agent id |
 | `live` | object | `{Agent id: 过程条目[]}`：正在回答的 Agent 这一轮到目前为止的过程（同消息的 `steps`）；只含这个用户看得到过程的那些 |
-| `stoppable` | string[] | 这个用户能终止的正在回答的 Agent（`POST …/seats/{agent_id}/stop`）：只有 Agent 的所有者，公共 Agent 是这一轮的调用方 |
-| `typing` | object | `{Agent id: {stream_id, text}}`：正在逐字输出、还没说完的那一段（同 `live` 的可见性）。中途连上时先显示它，再接 `message.delta` |
+| `stoppable` | string[] | 这个用户能终止的正在回答的 Agent（`POST …/seats/{agent_id}/stop`）：只有 @ 它的人（这一轮在回答谁的消息；没有在回答任何人时是 Agent 的所有者） |
+| `workdirs` | string[] | 这个用户看得到工作目录的 Agent：看得到这个会话的人都看得到；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者 |
+| `typing` | object | `{Agent id: {stream_id, text}}`：正在逐字输出、还没说完的那一段（看得到 `live` 的人；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者，`live` 里中途的话 `text` 一步也一样）。中途连上时先显示它，再接 `message.delta` |
 | `questions` | 提问对象[] | 这个会话里等这个用户回答的提问；每项另有 `can_answer` |
 | `senders` | object | `{用户 id: 邮箱}`：消息里出现过的发送人 |
 | `seq` | integer | 这份详情对应的事件序号：用 `GET /api/events?conversation=<id>&since=<seq>` 接着收，不漏（最多重复一条，按 `id` 去重） |
@@ -718,11 +720,11 @@ curl -X POST "$MATRIX/api/conversations/conv-fdfe42ba/attachments?name=invoice.p
 
 #### `POST /api/conversations/{conv_id}/seats/{agent_id}/stop`：打断 Agent 正在跑的一轮
 
-只有这个 Agent 的所有者能调（终端用户打断不了别人的 Agent）。没有请求体。
+只有 @ 它的人能调：这一轮在回答谁的消息就是谁（委托交回后的汇总轮、续接的那一轮沿用原来的；没有在回答任何人、或问的人已经离开项目时是 Agent 的所有者）。没有请求体。
 
-**返回** 200：`{"ok": true}`；会话里会多一条 `role=system` 的消息说明这一轮被终止。
+**返回** 200：`{"ok": true}`；会话里会多一条 `role=system` 的消息说明这一轮被终止（看得到会话的人都看得到）。
 
-**错误**：409 `只有这个 Agent 的所有者能终止它的运行`；409 `这一轮已经结束，没有在运行`。
+**错误**：409 `只有 @ 它的人能终止这一轮`；409 `这一轮已经结束，没有在运行`。
 
 #### `POST /api/questions/{question_id}`：回答 Agent 的提问
 
@@ -878,7 +880,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 
 **`message.added`**（稳定）：对话里多了一条消息。
 
-谁收得到：看得到这个对话、也看得到这条消息的人（消息带 `audience` 的只给那几个人，如失败通知只给 Agent 的所有者）。
+谁收得到：看得到这个对话、也看得到这条消息的人（消息带 `audience` 的只给那几个人，如端侧不在线的排队说明只给 Agent 的所有者）。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -905,7 +907,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 {"seq": 1069, "type": "conversation.updated", "ts": 1795678011.3, "data": {
   "conversation": {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe",
                    "title": "出差的打车费怎么报", "owner_id": "user-05730ea0", "status": "idle", "archived": false,
-                   "blocked": false, "message_count": 4, "last_message": "打车费凭发票……", "seats": {},
+                   "blocked": false, "resumable": [], "message_count": 4, "last_message": "打车费凭发票……", "seats": {},
                    "created_at": 1795677856.26, "updated_at": 1795678011.3}}}
 ```
 
@@ -914,7 +916,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 这是**临时事件**：不进事件序列（`seq` 是 `null`，SSE 里没有 `id:` 行，不影响 `Last-Event-ID` 续接）、不落库、不能补发。
 断线期间的就丢了，重连后以会话详情的 `typing` 补上；一段说完以后，内容照常出现在过程（`run.progress` 的 `text` 一步）和回复（`message.added`）里，**以它们为准**。
 
-谁收得到：同 `run.progress`（看得到这个对话里过程的人；端侧 Agent、非公共的外部平台 Agent 在有别人的项目里，以及读过越界资料的那一轮，只给 Agent 的所有者）。
+谁收得到：同 `run.progress`（看得到这个对话里过程的人）；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者——它就是还没确认的回复正文。`run.progress` 里中途的话（`text` 一步）同样处理，工具名与摘要照常推。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -955,7 +957,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 
 **`run.progress`**（稳定）：Agent 跑了一步。
 
-谁收得到：`context: seat` 时，看得到这个对话里过程的人（群聊是项目的全部参与者，项目会话是开会话的人；端侧 Agent、非公共的外部平台 Agent 在有别人的项目里，以及这一轮读过越界资料时，只给 Agent 的所有者）；`context: task` 时，执行方 Agent 的所有者（公共 Agent 是这个委托为之而做的人）。
+谁收得到：看得到这个对话的人（群聊是项目的全部参与者，项目会话是开会话的人）；`context: task`（委托里执行方的过程）也一样，跟着委托所在的对话走。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -981,16 +983,16 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
            "status": "running", "ts": 1795678004.9}}}
 ```
 
-以下运行事件都是**网页用**。`context: seat` 时只给 Agent 的所有者（公共 Agent 是这一轮的调用方）；`context: task`
-（或带 `task_id`）时，`runtime.invoke`、`tool.call`、`run.retry`、`run.stopping`、`skills.shadowed`、`connector.suggested`
-只给执行方的所有者，其余的给委托两端的所有者：
+`run.stopping`（网页用）：有人终止了这一轮，正在停。`data`：`context`、`context_id`、`agent_id`。谁收得到：同 `run.progress`。
+
+以下运行事件都是**网页用**，带原始工具参数、这一轮的权限与模型、错误原文等运行细节，**只给 Agent 的所有者**
+（公共 Agent 是这一轮的调用方；委托里是执行方的所有者）：
 
 | `type` | `data` 字段 | 什么时候 |
 |---|---|---|
 | `runtime.invoke` | `context`、`context_id`、`agent_id`、`resumed`（是否续接已有会话）、`authority`（这一轮的有效权限）、`network_tools`（有没有网络工具）、`model` | 一轮开始调运行时 |
 | `tool.call` | `context`、`context_id`、`agent_id`、`tool`、`input`（原始参数的前 160 字符） | 调了一个工具（带原始参数，所以只给所有者；别人用 `run.progress`） |
 | `run.retry` | `context`、`context_id`、`agent_id`、`error_class`、`error`（≤300） | 这一轮出错，网络自动重试一次 |
-| `run.stopping` | `context`、`context_id`、`agent_id` | 有人终止了这一轮，正在停 |
 | `skills.shadowed` | `context`、`context_id`、`agent_id`、`skills: [{name, from, by}]` | 同名技能被更高一层的盖住了 |
 | `connector.suggested` | `context`、`context_id`、`agent_id`、`connector` | Agent 提醒所有者去授权一个连接器 |
 | `authority.violation` | `agent_id`、`detail`，加 `context` + `context_id` 或 `task_id` | 越权调用被拦下并留痕 |
@@ -1004,7 +1006,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 
 **`task.created` / `task.updated`**（稳定）：委托建了、换了状态（交付、验收、退回、失败、续接）。
 
-谁收得到：委托两端 Agent 的所有者（公共 Agent 那一端是委托为之而做的人）。
+谁收得到：看得到委托所在对话（委托链起点的对话）的人：群聊是项目的全部参与者，项目会话是开会话的人；此外委托两端 Agent 的所有者。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -1027,14 +1029,14 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | `granted_authority` / `denied_authority` | string[] | 实际给了 / 没给的权限 |
 | `revisions` | integer | 被退回修改的次数 |
 | `retries` | integer | 失败后被续接的次数 |
-| `owners` | string[] | 看得到它的用户（两端所有者） |
+| `owners` | string[] | 委托两端 Agent 的所有者（看得到委托的还有所在对话里的人） |
 | `created_at` / `delivered_at` / `finished_at` | number? | 时间 |
 
-摘要里还有一些给网页用的字段（会话 id、推送指纹等），忽略即可。交付全文、证据看 `GET /api/tasks/{task_id}`（同样只给两端所有者）。
+摘要里还有一些给网页用的字段（会话 id、推送指纹等），忽略即可。交付全文、证据看 `GET /api/tasks/{task_id}`（同样跟着委托所在的对话走）。
 
 **`knowledge.shared`**（网页用）：一个 Agent 把知识共享给另一个。
 
-谁收得到：随委托共享时，委托两端的所有者；在对话里直接共享时，共享方 Agent 的所有者。
+谁收得到：随委托共享时，看得到那个委托的人；在对话里直接共享时，共享方 Agent 的所有者。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|

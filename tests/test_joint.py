@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -104,10 +105,11 @@ def _cross_handler(call: ScriptCall) -> str:
     return "A 汇总完成"
 
 
-def test_cross_owner_delegation_visible_to_both_owners_only(tmp_path: Path):
-    """不变量 1、2、13。"""
+def test_cross_owner_delegation_follows_the_conversation(tmp_path: Path):
+    """不变量 1、2、13：委托跟着它所在的对话走——群里的人都看得到委托本身（交代、状态、交付、工具记录、实时过程）；
+    不在项目里的人看不到；带原始工具参数的运行事件只给 Agent 的所有者。"""
     net = Network(ScriptedRuntime(_cross_handler), tmp_path, seed=False)
-    alice, bob, carol = users(net, "alice@x.io", "bob@x.io", "carol@x.io")
+    alice, bob, carol, eve = users(net, "alice@x.io", "bob@x.io", "carol@x.io", "eve@x.io")
     a = net.create_agent("A", "a", [], ["delegate", "web.research"], actor=alice)
     b = net.create_agent("B", "b", [], ["web.research"], actor=bob)
     c = net.create_agent("C", "c", [], [], actor=carol)
@@ -120,37 +122,44 @@ def test_cross_owner_delegation_visible_to_both_owners_only(tmp_path: Path):
     t = next(iter(net.store.tasks.values()))
     assert t.status == TaskStatus.COMPLETED and sorted(t.owners) == sorted([alice, bob])
     assert t.granted_authority == ["web.research"]  # 跨所有者的委托：权限照样只收窄
-    # 委托只给两端的所有者
-    assert net.task_detail(t.id, alice)["id"] == t.id and net.task_detail(t.id, bob)["id"] == t.id
+    # 委托跟着群聊走：两端的所有者、群里别的人都看得到；不在项目里的人看不到
+    for u in (alice, bob, carol):
+        d = net.task_detail(t.id, u)
+        assert d["id"] == t.id and d["result"]["report"] == "B 的结论" and d["evidence"]
     with pytest.raises(NetworkError, match="unknown task"):
-        net.task_detail(t.id, carol)
+        net.task_detail(t.id, eve)
 
-    # 群聊：所有人都看到 A 的最终回复和过程（steps，过程跟着对话走）；委托只给两端的所有者
+    # 群聊：所有人都看到 A 的最终回复、过程和它发起的委托
     view = lambda u: net.conversation_detail(chat.id, u)  # noqa: E731
     reply = lambda u: next(m for m in view(u)["messages"] if m["role"] == "agent" and m["text"] == "已委托 B")  # noqa: E731
     assert reply(alice)["steps"] and reply(alice)["task_ids"] == [t.id]
-    assert reply(carol)["steps"] == reply(alice)["steps"] and reply(carol)["task_ids"] == []
+    assert reply(carol)["steps"] == reply(alice)["steps"] and reply(carol)["task_ids"] == [t.id]
     assert reply(bob)["task_ids"] == [t.id] and reply(bob)["steps"] == reply(alice)["steps"]
     assert any(st["kind"] == "tool" and st["tool"].endswith("delegate") and st["brief"] == "B" for st in reply(carol)["steps"])  # 看得到交给了谁
-    assert [x["id"] for x in view(carol)["tasks"]] == [] and [x["id"] for x in view(bob)["tasks"]] == [t.id]
+    assert [x["id"] for x in view(carol)["tasks"]] == [t.id] == [x["id"] for x in view(bob)["tasks"]]
     assert "audience" not in reply(alice) and "private_to" not in reply(alice)
     # 事件流同样过滤
     evs = net.bus.since(0)
     seen = lambda u, typ: [e for e in evs if e.type == typ and net.event_visible(e.type, e.data, u)]  # noqa: E731
-    assert seen(alice, "task.created") and seen(bob, "task.created") and not seen(carol, "task.created")
+    assert seen(alice, "task.created") and seen(bob, "task.created") and seen(carol, "task.created")
+    assert not seen(eve, "task.created")
     progress_of = lambda u: {e.data["context_id"] for e in seen(u, "run.progress")}  # noqa: E731
-    assert progress_of(alice) == {f"{chat.id}/{a.id}"}           # 群聊席位的过程给群里的人；委托里的过程只给两端所有者
-    assert progress_of(bob) == {f"{chat.id}/{a.id}", t.id}
-    assert progress_of(carol) == {f"{chat.id}/{a.id}"}
+    for u in (alice, bob, carol):                                 # 席位与委托里的过程都给群里的人
+        assert progress_of(u) == {f"{chat.id}/{a.id}", t.id}
+    assert progress_of(eve) == set()
     msg_events = [net.event_view(e.type, e.data, carol) for e in evs if e.type == "message.added"]
     assert any(m and m["message"]["steps"] for m in msg_events)
     # 带原始工具参数的运行事件（tool.call、runtime.invoke）仍只给 Agent 的所有者：放开的只有压过的 run.progress
     raw = [e for e in evs if e.type in ("tool.call", "runtime.invoke") and e.data.get("context_id") == f"{chat.id}/{a.id}"]
     assert raw and all(net.event_visible(e.type, e.data, alice) for e in raw)
     assert not any(net.event_visible(e.type, e.data, u) for e in raw for u in (bob, carol))
+    raw_t = [e for e in evs if e.type in ("tool.call", "runtime.invoke") and e.data.get("context_id") == t.id]
+    assert raw_t and all(net.event_visible(e.type, e.data, bob) for e in raw_t)          # 执行方 B 的所有者
+    assert not any(net.event_visible(e.type, e.data, u) for e in raw_t for u in (alice, carol))
 
 
-def test_seat_failure_only_shown_to_agent_owner(tmp_path: Path):
+def test_seat_failure_shown_to_the_conversation_resume_by_the_asker(tmp_path: Path):
+    """失败说明跟着对话走：群里的人都看得到；续接只给 @ 它的人（所有者没 @ 它也续不了）。"""
     def handler(call: ScriptCall) -> str:
         call.fail("RATE_LIMIT: slow down")
         return ""
@@ -162,17 +171,13 @@ def test_seat_failure_only_shown_to_agent_owner(tmp_path: Path):
     assert a.id in g.member_ids  # 第一个 Agent 是助理：人进项目时自动加入
     net.send_message(chat.id, "@A 做事", background=False, actor=bob)
     roles = lambda u: [m["role"] for m in net.conversation_detail(chat.id, u)["messages"]]  # noqa: E731
-    assert "system" in roles(alice) and "system" not in roles(bob)
-    assert net.conversation_detail(chat.id, bob)["blocked"] is False
-    assert net.conversation_detail(chat.id, alice)["blocked"] is True
-    summary = lambda u: next(c for c in net.snapshot(u)["conversations"] if c["id"] == chat.id)  # noqa: E731
-    assert summary(bob)["seats"] == {} and "RATE_LIMIT" not in summary(bob)["last_message"]
-    assert summary(alice)["seats"][a.id]["blocked"]
-    upd = [net.event_view(e.type, e.data, bob) for e in net.bus.since(0) if e.type == "conversation.updated"]
-    assert all(not u["conversation"]["blocked"] and u["conversation"]["seats"] == {} for u in upd if u)
+    assert "system" in roles(alice) and "system" in roles(bob)
+    assert net.conversation_detail(chat.id, bob)["blocked"] is True is net.conversation_detail(chat.id, alice)["blocked"]
+    assert net.conversation_detail(chat.id, bob)["resumable"] == [a.id]       # @ 它的是 bob
+    assert net.conversation_detail(chat.id, alice)["resumable"] == []
     with pytest.raises(NetworkError, match="不需要继续"):
-        net.resume_conversation(chat.id, actor=bob)  # bob 不能替 alice 的 Agent 续接
-    assert net.resume_conversation(chat.id, actor=alice) == [a.id]
+        net.resume_conversation(chat.id, actor=alice)  # 所有者没 @ 它：续不了
+    assert net.resume_conversation(chat.id, actor=bob) == [a.id]
 
 
 def test_proposal_reviewed_by_proposer_owner(tmp_path: Path):
@@ -197,7 +202,8 @@ def test_proposal_reviewed_by_proposer_owner(tmp_path: Path):
     assert new.owner_id == alice and new.id in net.store.projects[g.id].member_ids
 
 
-def test_retry_task_only_by_delegator_owner(tmp_path: Path):
+def test_retry_task_only_by_the_asker(tmp_path: Path):
+    """续接委托只给委托链起点上 @ 它的人：执行方 B 的所有者 bob 看得到它失败了，但续不了。"""
     def handler(call: ScriptCall) -> str:
         if is_task(call):
             call.fail("RATE_LIMIT: no")
@@ -214,7 +220,8 @@ def test_retry_task_only_by_delegator_owner(tmp_path: Path):
     net.send_message(chat.id, "@A go", background=False, actor=alice)
     t = next(iter(net.store.tasks.values()))
     assert t.status == TaskStatus.FAILED
-    with pytest.raises(NetworkError, match="委托方 Agent 的所有者"):
+    assert net.task_detail(t.id, bob)["retryable"] is False and net.task_detail(t.id, alice)["retryable"] is True
+    with pytest.raises(NetworkError, match="只有 @ 它的人"):
         net.retry_task(t.id, actor=bob)
     net.retry_task(t.id, actor=alice)
 
@@ -407,7 +414,7 @@ def test_project_files_report_last_updater(tmp_path: Path):
 
 
 def test_process_follows_conversation_live_and_session(tmp_path: Path):
-    """过程跟着对话走：群聊里的人看得到实时过程，但读过这里有人不该看的来源（不变量 22）时实时过程只给所有者；
+    """过程跟着对话走、没有例外：群聊里的人看得到实时过程，这一轮读过别处的来源时也照样看得到；
     看得到过程不等于能终止；项目会话的过程给开会话的人；过程里没有工具输出与思考。"""
     from matrix import flow
     from matrix.engine import _step, seat_id
@@ -431,21 +438,40 @@ def test_process_follows_conversation_live_and_session(tmp_path: Path):
         net._live[sid] = [step]
     try:
         d = net.conversation_detail(chat.id, bob)
-        assert d["live"] == {a.id: [step]} and d["stoppable"] == []
-        assert net.conversation_detail(chat.id, alice)["stoppable"] == [a.id]
+        assert d["live"] == {a.id: [step]} and d["stoppable"] == [a.id]           # bob @ 了它：bob 能停
+        assert net.conversation_detail(chat.id, alice)["stoppable"] == []         # 所有者没 @ 它：停不了
         assert net.event_view("run.progress", ev, bob) is not None
-        # 这一轮读过 alice 私下的笔记：bob 不在场，实时过程只给 alice（回复本身会先给 alice 确认）
+        # 这一轮读过 alice 私下的笔记：实时过程照样给群里的人（回复本身仍先给 alice 确认，不变量 22）
         chat.seats[a.id].session_sources = [flow.ME]
-        assert net.conversation_detail(chat.id, bob)["live"] == {}
-        assert net.event_view("run.progress", ev, bob) is None
-        assert net.event_view("run.progress", ev, alice) is not None
-        # 终止仍只给所有者
-        with pytest.raises(NetworkError, match="只有这个 Agent 的所有者"):
-            net.stop_run(sid, actor=bob)
+        assert net.conversation_detail(chat.id, bob)["live"] == {a.id: [step]}
+        assert net.event_view("run.progress", ev, bob) is not None
+        # 但还没交付的正文（中途的话、逐字输出、草稿）和工作目录要等 alice 确认：不然确认形同虚设
+        said = {"kind": "text", "text": "根据 alice 的笔记，报 12 万"}
+        with net._lock:
+            net._live[sid] = [step, said]
+            net._drafts[sid] = {"stream_id": "st-1", "text": "根据 alice"}
+        d = net.conversation_detail(chat.id, bob)
+        assert d["live"] == {a.id: [step]} and d["typing"] == {} and d["workdirs"] == []
+        assert net.conversation_detail(chat.id, alice)["live"] == {a.id: [step, said]}
+        assert net.conversation_detail(chat.id, alice)["typing"] == {a.id: {"stream_id": "st-1", "text": "根据 alice"}}
+        assert net.event_view("run.progress", {**ev, "step": said}, bob) is None
+        assert net.event_view("message.delta", {**ev, "text": "根据"}, bob) is None
+        assert net.event_view("message.delta", {**ev, "text": "根据"}, alice) is not None
+        with pytest.raises(NetworkError, match="确认后才能看"):
+            net.workdir_files("seat", sid, actor=bob)
+        # 终止只给 @ 它的人：所有者 alice 没 @ 它，停不了；bob 能停
+        with pytest.raises(NetworkError, match="只有 @ 它的人"):
+            net.stop_run(sid, actor=alice)
+        with net._lock:
+            net._stops[sid] = threading.Event()
+        net.stop_run(sid, actor=bob)
+        assert net._stops[sid].is_set()
     finally:
         with net._lock:
             net._running.discard(sid)
             net._live.pop(sid, None)
+            net._stops.pop(sid, None)
+            net._drafts.pop(sid, None)
             chat.seats[a.id].session_sources = []
 
     # 项目会话：开会话的人看得到主持人 Agent 的过程；主持人看不到这个会话
@@ -462,55 +488,80 @@ def test_process_follows_conversation_live_and_session(tmp_path: Path):
         "kind": "result", "call_id": "c1", "status": "completed"}
 
 
-def test_device_agent_process_stays_with_owner_in_shared_project(tmp_path: Path):
-    """端侧 Agent 读的是所有者的电脑，网络不知道读了什么：共享项目里过程只给所有者，回复照常全群可见。"""
-    from matrix.engine import seat_id
-
-    net = Network(ScriptedRuntime(lambda call: "好的"), tmp_path, seed=False)
-    alice, bob = users(net, "alice@x.io", "bob@x.io")
-    a = net.create_agent("A", "a", [], [], actor=alice)
-    g, chat = joint(net, alice, "bob@x.io", bob, [a.id])
-    net.send_message(chat.id, "@A 看看", background=False, actor=bob)
-    msg = next(m for m in chat.messages if m.role == "agent" and m.agent_id == a.id)
-    msg.steps = [{"kind": "tool", "tool": "read_file", "brief": "/Users/alice/薪资.xlsx", "status": "completed"}]
-    a.device_runtime = "dev-1"  # 改成端侧 Agent
-    sid = seat_id(chat.id, a.id)
-    ev = {"context": "seat", "context_id": sid, "agent_id": a.id, "conversation_id": chat.id, "step": msg.steps[0]}
-    view = lambda u: next(m for m in net.conversation_detail(chat.id, u)["messages"] if m["id"] == msg.id)  # noqa: E731
-    assert view(bob)["text"] == "好的" and view(bob)["steps"] == []        # 回复看得到，过程看不到
-    assert view(alice)["steps"] == msg.steps
-    assert net.event_view("run.progress", ev, bob) is None
-    assert net.event_view("run.progress", ev, alice) is not None
-    a.device_runtime = None                                               # 云侧 Agent：过程照常全群可见
-    assert view(bob)["steps"] == msg.steps and net.event_view("run.progress", ev, bob) is not None
-
-
-def test_held_reply_process_and_remote_agents(tmp_path: Path):
-    """所有者确认后才发出的回复：确认卡上只有正文，过程仍只给所有者。外部平台 Agent 在共享项目里过程只给所有者，
-    公共的外部平台 Agent 照常全群可见。"""
+def test_process_visible_for_device_remote_and_released_replies(tmp_path: Path):
+    """过程跟着对话走，没有例外：端侧 Agent、外部平台 Agent（公共与否）、所有者确认后才发出的回复，
+    群里的人都看得到过程；不在项目里的人看不到。"""
     from matrix.engine import seat_id
     from matrix.models import Message
 
     net = Network(ScriptedRuntime(lambda call: "好的"), tmp_path, seed=False)
+    alice, bob, eve = users(net, "alice@x.io", "bob@x.io", "eve@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    g, chat = joint(net, alice, "bob@x.io", bob, [a.id])
+    steps = [{"kind": "tool", "tool": "read_file", "brief": "notes/客户A.md", "status": "completed"}]
+    released = Message(id="msg-held", role="agent", agent_id=a.id, text="建议报 12 万", steps=steps,
+                       wake=["读取笔记 notes/客户A.md"], private_to=[alice])
+    chat.messages = [*chat.messages, released]
+    view = lambda u: next(m for m in net.conversation_detail(chat.id, u)["messages"] if m["id"] == "msg-held")  # noqa: E731
+    ev = {"context": "seat", "context_id": seat_id(chat.id, a.id), "agent_id": a.id, "conversation_id": chat.id,
+          "step": steps[0]}
+    for setup in ({}, {"device_runtime": "dev-1"}, {"remote": {"platform": "corp"}}):
+        a.device_runtime, a.remote = setup.get("device_runtime"), setup.get("remote")
+        assert view(bob)["steps"] == steps and view(bob)["wake"] == released.wake, setup
+        assert net.event_view("run.progress", ev, bob) is not None, setup
+        assert net.event_view("message.delta", {**ev, "text": "x"}, bob) is not None, setup
+        assert net.event_view("run.progress", ev, eve) is None, setup  # 看不到对话就看不到过程
+
+
+def test_steering_follows_who_asked(tmp_path: Path):
+    """终止、续接只给 @ 它的人：项目会话里没 @ 的消息交给默认成员，开会话的人就是问的人；
+    这一轮没有在回答任何人（定时等）时退回到所有者；委托跟着委托链起点上问的人。"""
+    from matrix.engine import seat_id
+    from matrix.models import Delegation, Task, TaskStatus
+
+    net = Network(ScriptedRuntime(lambda call: "好的"), tmp_path, seed=False)
     alice, bob = users(net, "alice@x.io", "bob@x.io")
     a = net.create_agent("A", "a", [], [], actor=alice)
     g, chat = joint(net, alice, "bob@x.io", bob, [a.id])
-    steps = [{"kind": "text", "text": "笔记里底价 10 万", "ts": 1.0}]
-    held = Message(id="msg-held", role="agent", agent_id=a.id, text="建议报 12 万", steps=steps,
-                   wake=["读取笔记 notes/客户A.md"], private_to=[alice], process_private=True)
-    plain = Message(id="msg-plain", role="agent", agent_id=a.id, text="好的", steps=steps, private_to=[alice])
-    chat.messages = [*chat.messages, held, plain]
-    view = lambda u, mid: next(m for m in net.conversation_detail(chat.id, u)["messages"] if m["id"] == mid)  # noqa: E731
-    assert view(bob, "msg-held")["text"] == "建议报 12 万"
-    assert view(bob, "msg-held")["steps"] == [] and view(bob, "msg-held")["wake"] == []
-    assert view(alice, "msg-held")["steps"] == steps and "process_private" not in view(alice, "msg-held")
-    assert view(bob, "msg-plain")["steps"] == steps
-
-    ev = {"context": "seat", "context_id": seat_id(chat.id, a.id), "agent_id": a.id, "conversation_id": chat.id,
-          "step": steps[0]}
-    a.remote = {"platform": "corp"}                                   # 外部平台 Agent
-    assert view(bob, "msg-plain")["steps"] == [] and net.event_view("run.progress", ev, bob) is None
-    assert view(alice, "msg-plain")["steps"] == steps
-    a.public_status = "approved"                                      # 公共的外部平台 Agent：全群可见
-    assert a.is_public
-    assert view(bob, "msg-plain")["steps"] == steps and net.event_view("run.progress", ev, bob) is not None
+    conv = net.create_session(g.id, actor=bob, agent=a.id)
+    m = net.send_message(conv.id, "差旅怎么报", background=False, actor=bob)  # 没 @：交给默认成员
+    with net._lock:
+        assert conv.seats[a.id].reply_to == [m.id]
+        assert net.may_steer_seat(conv, a, bob) and not net.may_steer_seat(conv, a, alice)
+        conv.seats[a.id].reply_to = []                                     # 没有在回答谁：退回到所有者
+        assert net.may_steer_seat(conv, a, alice) and not net.may_steer_seat(conv, a, bob)
+    # 问的人离开了项目：不再算数，退回到所有者（不然谁都停不了）
+    asked0 = net.send_message(chat.id, "@A 再看看", background=False, actor=bob)
+    with net._lock:
+        chat.seats[a.id].reply_to = [asked0.id]
+        assert net.may_steer_seat(chat, a, bob) and not net.may_steer_seat(chat, a, alice)
+        g.participants.remove(bob)
+        assert net.may_steer_seat(chat, a, alice)
+        g.participants.append(bob)
+    # 网络内部错误的失败说明也跟着对话走；续接给问的 bob
+    net._internal_error("seat", seat_id(chat.id, a.id), RuntimeError("boom"))
+    for u in (alice, bob):
+        assert any("网络内部错误" in x["text"] for x in net.conversation_detail(chat.id, u)["messages"] if x["role"] == "system")
+    assert net.conversation_detail(chat.id, bob)["resumable"] == [a.id]
+    assert net.conversation_detail(chat.id, alice)["resumable"] == []
+    lv = lambda u: net.conversation_view(chat, u)  # noqa: E731
+    assert lv(alice)["blocked"] and lv(bob)["resumable"] == [a.id] and lv(alice)["resumable"] == []
+    with net._lock:
+        chat.seats[a.id].blocked = None
+    t = Task(id="task-steer01", conversation_id=chat.id, project_id=g.id, delegator_id=a.id, delegatee_id=a.id,
+             parent_task_id=None, depth=1, status=TaskStatus.RUNNING, owners=[alice],
+             delegation=Delegation(mission="m", authority=[], constraints=[], expected_outcome="o"))
+    asked = net.send_message(chat.id, "@A 查一下", background=False, actor=bob)
+    t.reply_to = [asked.id]
+    with net._lock:
+        net.store.tasks[t.id] = t
+        net._stops[t.id] = threading.Event()
+    try:
+        assert net.task_detail(t.id, bob)["stoppable"] and not net.task_detail(t.id, alice)["stoppable"]
+        with pytest.raises(NetworkError, match="只有 @ 它的人"):
+            net.stop_run(t.id, actor=alice)
+        net.stop_run(t.id, actor=bob)
+        assert net._stops[t.id].is_set() and seat_id(chat.id, a.id)
+    finally:
+        with net._lock:
+            net._stops.pop(t.id, None)
