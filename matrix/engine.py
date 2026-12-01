@@ -3772,30 +3772,56 @@ class Network:
 
     def update_session(self, conv_id: str, title: str | None = None, archived: bool | None = None,
                        actor: str | None = None, agent: str | None = KEEP) -> Conversation:
-        """agent：换这个会话的默认回答成员（项目里的一个 Agent，按 id 或名字）；None = 不要默认成员。
-        只管之后没 @ 的消息交给谁，已经在跑的轮次不受影响。"""
+        """项目会话：改名、归档 / 恢复、换默认回答成员（agent：项目里的一个 Agent，按 id 或名字；None = 不要默认成员，
+        只管之后没 @ 的消息交给谁，已经在跑的轮次不受影响）。另开的私聊会话：改名、归档 / 恢复（_update_dm_session）。"""
         with self._lock:
             conv = self.visible_conv(conv_id, actor)
-            if conv.kind != "session":
-                raise NetworkError("只有项目会话能改名、归档")
-            if agent is not KEEP:
-                g = self.store.projects.get(conv.project_id or "")
-                if g is None or (actor is not None and actor not in g.people):
-                    raise NetworkError("你已不在这个项目里，会话只读")
-                conv.agent_id = self._member_ref(g, agent) if agent else None
-            if title is not None and title.strip():
-                conv.title = title.strip()[:120]
-            if archived is not None and archived != conv.archived:
-                if archived and conv.status != "idle":
-                    raise NetworkError("会话进行中或还有进行中的委托，不能归档")
-                g = self.store.projects.get(conv.project_id or "")
-                if not archived and (g is None or (actor is not None and actor not in g.people)):
-                    raise NetworkError("你已不在这个项目里，会话只读")
-                conv.archived = archived
-            conv.updated_at = time.time()
-            self.store.save()
+            if conv.kind == "dm" and not conv.primary:
+                self._update_dm_session(conv, title, archived, actor, agent)
+            else:
+                self._update_project_session(conv, title, archived, actor, agent)
         self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
         return conv
+
+    def _update_project_session(self, conv: Conversation, title: str | None, archived: bool | None,
+                                actor: str | None, agent: Any) -> None:
+        """调用方持有锁。"""
+        if conv.kind != "session":
+            raise NetworkError("只有项目会话和另开的私聊会话能改名、归档（私聊主会话随 Agent 存在）")
+        if agent is not KEEP:
+            g = self.store.projects.get(conv.project_id or "")
+            if g is None or (actor is not None and actor not in g.people):
+                raise NetworkError("你已不在这个项目里，会话只读")
+            conv.agent_id = self._member_ref(g, agent) if agent else None
+        if title is not None and title.strip():
+            conv.title = title.strip()[:120]
+        if archived is not None and archived != conv.archived:
+            if archived and conv.status != "idle":
+                raise NetworkError("会话进行中或还有进行中的委托，不能归档")
+            g = self.store.projects.get(conv.project_id or "")
+            if not archived and (g is None or (actor is not None and actor not in g.people)):
+                raise NetworkError("你已不在这个项目里，会话只读")
+            conv.archived = archived
+        conv.updated_at = time.time()
+        self.store.save()
+
+    def _update_dm_session(self, conv: Conversation, title: str | None, archived: bool | None, actor: str | None,
+                           agent: Any) -> None:
+        """调用方持有锁。另开的私聊会话：改名、归档、恢复（Agent 还能私聊时）；不能换对象。"""
+        if agent is not KEEP:
+            raise NetworkError("私聊会话的对象不能换：要和别的 Agent 聊，开一个和它的私聊")
+        if title is not None and title.strip():
+            conv.title = title.strip()[:120]
+        if archived is not None and archived != conv.archived:
+            if archived and conv.status != "idle":
+                raise NetworkError("会话进行中或还有进行中的委托，不能归档")
+            if not archived:
+                a = self.store.agents.get(conv.agent_id or "")
+                if a is None or not self.can_call_agent(a, actor) or not a.chat_enabled:
+                    raise NetworkError("这个 Agent 已不能私聊，会话只读")
+            conv.archived = archived
+        conv.updated_at = time.time()
+        self.store.save()
 
     def _session_state(self, g: Project, owner: str | None) -> str:
         """调用方持有锁。项目会话里推送的项目现状：成员、没结束的用户任务、群聊最近的公开消息。
@@ -3886,13 +3912,13 @@ class Network:
         return conv
 
     def _ensure_dm(self, a: AgentNode, user_id: str | None) -> Conversation:
-        """调用方持有锁。（用户, Agent）的私聊，没有就建。"""
+        """调用方持有锁。（用户, Agent）的私聊主会话，没有就建。"""
         conv = self._dm_of(a.id, user_id)
         if conv is None:
             if not a.chat_enabled:
                 raise NetworkError(f"{a.name} 未开放私聊")
             conv = Conversation(id=new_id("conv"), kind="dm", project_id=None, agent_id=a.id, title=a.name,
-                                owner_id=user_id)
+                                owner_id=user_id, primary=True)
             self.store.conversations[conv.id] = conv
         return conv
 
@@ -4794,8 +4820,9 @@ class Network:
         return conv
 
     def _dm_of(self, agent_id: str, user_id: str | None) -> Conversation | None:
-        return next((c for c in self.store.conversations.values()
-                     if c.kind == "dm" and c.agent_id == agent_id and c.owner_id == user_id and not c.archived), None)
+        """（用户, Agent）的私聊主会话：助理对话、定时、早报、IM 都落在它上面。另开的会话不算。"""
+        return next((c for c in self.store.conversations.values() if c.kind == "dm" and c.primary
+                     and c.agent_id == agent_id and c.owner_id == user_id and not c.archived), None)
 
     def project_chat(self, project_id: str, actor: str | None = None) -> Conversation:
         with self._lock:
@@ -4803,12 +4830,18 @@ class Network:
             self.store.save()
         return conv
 
-    def direct_chat(self, agent_id: str, actor: str | None = None) -> Conversation:
-        """当前用户和一个 Agent 的私聊：第一次打开时创建。"""
+    def direct_chat(self, agent_id: str, actor: str | None = None, new: bool = False, title: str = "") -> Conversation:
+        """当前用户和一个 Agent 的私聊主会话：第一次打开时创建。new=True：另开一个私聊会话（主会话没有就先建主会话）：
+        记录、模型会话、工作目录都和别的会话隔离，长期记忆在 Agent 的私有目录里；标题先是“新会话”，发第一条消息后按内容起。"""
         with self._lock:
             a = self.callable_agent(agent_id, actor)
             created = self._dm_of(a.id, actor) is None
             conv = self._ensure_dm(a, actor)
+            if not created and new:
+                conv = Conversation(id=new_id("conv"), kind="dm", project_id=None, agent_id=a.id,
+                                    title=title.strip()[:120] or DEFAULT_SESSION_TITLE, owner_id=actor)
+                self.store.conversations[conv.id] = conv
+                created = True
             if created:
                 self.store.save()
         if created:
@@ -4816,12 +4849,12 @@ class Network:
         return conv
 
     def create_conversation(self, project_id: str | None = None, agent_id: str | None = None,
-                            title: str = "", actor: str | None = None) -> Conversation:
-        """兼容入口：项目 → 它的群聊；Agent → 当前用户和它的私聊。都不会重复创建。"""
+                            title: str = "", actor: str | None = None, new: bool = False) -> Conversation:
+        """项目 → 它的群聊；Agent → 当前用户和它的私聊主会话。都不会重复创建；new=True 时另开一个私聊会话。"""
         if project_id is not None:
             return self.project_chat(project_id, actor)
         if agent_id is not None:
-            return self.direct_chat(agent_id, actor)
+            return self.direct_chat(agent_id, actor, new=new, title=title)
         raise NetworkError("群聊需要 project_id，私聊需要 agent_id")
 
     def clear_conversation(self, conv_id: str, actor: str | None = None) -> None:
@@ -4845,7 +4878,7 @@ class Network:
         with self._lock:
             conv = self.visible_conv(conv_id, actor)
             if not conv.archived:
-                raise NetworkError("群聊随项目存在、私聊随 Agent 存在，不能删除；可以清空聊天记录")
+                raise NetworkError("群聊随项目存在、私聊主会话随 Agent 存在，不能删除；可以清空聊天记录（另开的会话先归档再删）")
             del self.store.conversations[conv_id]
             self._status_log.pop(conv_id, None)
             self._prune_attachments(conv_id)
@@ -4918,7 +4951,7 @@ class Network:
                 targets = [t for t in targets if t != answering.agent_id]
             conv.messages.append(msg)
             # 项目会话发第一条消息时，按内容起标题（还是默认的“新会话”才改：人自己起过名的不动）
-            renamed = (conv.kind == "session" and conv.title == DEFAULT_SESSION_TITLE
+            renamed = ((conv.kind == "session" or (conv.kind == "dm" and not conv.primary)) and conv.title == DEFAULT_SESSION_TITLE
                        and sum(m.role == "user" for m in conv.messages) == 1)
             if renamed:
                 conv.title = auto_title(msg.text, files)

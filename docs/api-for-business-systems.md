@@ -86,7 +86,7 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | [Agent](#2-agent) | `POST /api/agents`、`PATCH /api/agents/{agent_id}`、`DELETE /api/agents/{agent_id}`、`GET /api/models`、`GET /api/public-agents` |
 | [项目](#3-项目) | `POST /api/projects`、`GET /api/projects/{project_id}`、`PATCH /api/projects/{project_id}`、`DELETE /api/projects/{project_id}`、`POST /api/projects/{project_id}/members`、`DELETE /api/projects/{project_id}/members/{agent_id}` |
 | [参与者](#4-参与者邀请与接受) | `POST /api/projects/{project_id}/invitations`、`POST /api/projects/{project_id}/invitation`、`POST /api/projects/{project_id}/leave`、`DELETE /api/projects/{project_id}/participants/{user_id}` |
-| [项目会话](#5-项目会话) | `POST /api/projects/{project_id}/sessions`、`GET /api/projects/{project_id}/sessions`、`PATCH /api/sessions/{conv_id}`、`DELETE /api/conversations/{conv_id}` |
+| [项目会话与私聊](#5-项目会话与私聊) | `POST /api/projects/{project_id}/sessions`、`GET /api/projects/{project_id}/sessions`、`PATCH /api/sessions/{conv_id}`、`DELETE /api/conversations/{conv_id}`、`POST /api/conversations` |
 | [消息](#6-消息与附件) | `POST /api/conversations/{conv_id}/messages`、`GET /api/conversations/{conv_id}`、`POST /api/conversations/{conv_id}/attachments`、`GET /api/conversations/{conv_id}/attachments/{sha}`、`POST /api/conversations/{conv_id}/seats/{agent_id}/stop`、`POST /api/questions/{question_id}` |
 | [事件流](#7-事件流sse) | `GET /api/events` |
 | [设备](#8-设备端侧连接器) | `GET /api/devices`、`POST /api/devices/enroll`、`DELETE /api/devices/{device_id}`、`GET /api/devices/pair/{code}`、`POST /api/devices/pair/{code}/approve`、`POST /api/devices/pair/{code}/deny` |
@@ -169,9 +169,10 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | string | 会话 id（`conv-…`） |
-| `kind` | string | `session` 项目会话（另有 `project` 群聊、`dm` 私聊，本文不涉及） |
-| `project_id` | string | 所在项目 |
-| `agent_id` | string? | 这个会话的默认回答成员；`null` = 没有 |
+| `kind` | string | `session` 项目会话 / `dm` 和一个 Agent 的私聊（另有 `project` 群聊，本文不涉及） |
+| `primary` | boolean | 私聊：是不是这个（用户, Agent）的主会话（见 `POST /api/conversations`）；项目会话总是 `false` |
+| `project_id` | string? | 所在项目；私聊是 `null` |
+| `agent_id` | string? | 这个会话的默认回答成员（私聊是对方 Agent）；`null` = 没有 |
 | `title` | string | 标题 |
 | `owner_id` | string | 开会话的用户 id |
 | `status` | string | `idle` 空闲 / `thinking` 有 Agent 在回答 / `waiting` 没有 Agent 在跑，但还有没做完的工作：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮 |
@@ -527,9 +528,11 @@ curl -X PATCH $MATRIX/api/projects/prj-2ed74cc5 $AUTH -H "Content-Type: applicat
 
 **错误**：409 `只有主持人能这样做`；409 `不是这个项目的参与者`（那个人不是参与者、也没有被邀请）。
 
-### 5. 项目会话
+### 5. 项目会话与私聊
 
 项目会话是**一个人**在项目里的私下对话：只有开它的人看得到，带项目上下文，能 @ 项目里的任何 Agent。一个人在一个项目里可以开很多个。
+私聊是一个人和一个 Agent 的对话（不在任何项目里）：同样只有这个人看得到；和同一个 Agent 可以开多个私聊会话，其中一个是**主会话**（见 `POST /api/conversations`）。
+项目会话、私聊会话的工作目录都按会话隔离；Agent 的长期记忆在它的私有目录里，所有对话共用。
 
 #### `POST /api/projects/{project_id}/sessions`：开会话
 
@@ -564,7 +567,7 @@ curl -X POST $MATRIX/api/projects/prj-2ed74cc5/sessions $AUTH -H "Content-Type: 
 
 #### `PATCH /api/sessions/{conv_id}`：改名、归档、换默认回答成员
 
-只有会话的主人能调。
+只有会话的主人能调。项目会话和另开的私聊会话都用它；私聊会话只能改名、归档、恢复（不能换对象），私聊主会话不能改。
 
 **请求体**：只给要改的字段。
 
@@ -583,6 +586,9 @@ curl -X POST $MATRIX/api/projects/prj-2ed74cc5/sessions $AUTH -H "Content-Type: 
 | 409 | `… 不是项目「…」的成员` | `agent` 不在项目里 |
 | 409 | `会话进行中或还有进行中的委托，不能归档` | |
 | 409 | `你已不在这个项目里，会话只读` | 已退出 / 被移出项目的人恢复会话、换默认成员 |
+| 409 | `只有项目会话和另开的私聊会话能改名、归档（私聊主会话随 Agent 存在）` | `conv_id` 是群聊或私聊主会话 |
+| 409 | `私聊会话的对象不能换：要和别的 Agent 聊，开一个和它的私聊` | 私聊会话带了 `agent` |
+| 409 | `这个 Agent 已不能私聊，会话只读` | 恢复私聊会话时，Agent 已删除、不再对他开放或关了私聊 |
 
 ```bash
 curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AUTH -H "Content-Type: application/json" -d '{"agent": "审核员"}'
@@ -591,11 +597,62 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AUTH -H "Content-Type: applica
 
 #### `DELETE /api/conversations/{conv_id}`：删除会话
 
-只能删**已归档**的。
+只能删**已归档**的：项目会话、另开的私聊会话归档后能删；群聊、私聊主会话不能归档，所以也删不了（可以清空聊天记录）。
 
 **返回** 200：`{"ok": true}`。
 
 **错误**：409（还没归档）。
+
+#### `POST /api/conversations`：打开私聊、另开私聊会话、取群聊
+
+一个接口三种用法，按请求体区分：
+
+| 请求体 | 返回 |
+|---|---|
+| `{"agent_id": …}` | 这个用户和这个 Agent 的私聊**主会话**：没有就建，重复调返回同一个 |
+| `{"agent_id": …, "new": true}` | 另开一个私聊会话（还没有主会话时，这一次建的是主会话） |
+| `{"project_id": …}` | 这个项目的群聊（每个项目一个，重复调返回同一个） |
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `agent_id` | string | 和 `project_id` 二选一 | 和哪个 Agent 私聊：这个用户自己维护的（所有者或维护人），或公共 Agent |
+| `new` | boolean | 否（`false`） | 只对 `agent_id` 有效：`true` 另开一个私聊会话 |
+| `title` | string，≤120 | 否 | 只对另开的私聊会话有效：标题；不给时先是 `"新会话"`，发第一条消息后按内容自动起。主会话的标题是 Agent 的名字 |
+| `project_id` | string | 和 `agent_id` 二选一 | 取这个项目的群聊（项目里的人才能取） |
+
+**主会话与另开的会话**
+
+| | 主会话（`primary: true`） | 另开的会话（`primary: false`） |
+|---|---|---|
+| 有几个 | 每个（用户, Agent）一个 | 任意多个 |
+| 聊天记录、模型会话、工作目录 | 各自独立 | 各自独立 |
+| Agent 的长期记忆（私有目录） | 共用 | 共用 |
+| 和助理的：`GET /api/me` 的 `home_id`、定时、早报、IM 里的单聊 | 落在这里 | 不落在这里（照样是助理对话：看得到各项目的进展、能起草） |
+| 改名、归档、删除 | 不能（可以清空聊天记录） | 能：`PATCH /api/sessions/{conv_id}`、归档后 `DELETE /api/conversations/{conv_id}` |
+
+**返回** 200：会话对象（`kind: "dm"`，`project_id: null`；群聊是 `kind: "project"`）。
+
+**错误**
+
+| 状态码 | `detail` | 情况 |
+|---|---|---|
+| 404 | `unknown agent …` | 看不到这个 Agent，或它是别人的个人 Agent（只能在共享项目里协作，不能私聊） |
+| 409 | `… 未开放私聊` | Agent 关了私聊（`chat_enabled: false`） |
+| 409 | `群聊需要 project_id，私聊需要 agent_id` | 两个都没给 |
+
+```bash
+curl -X POST $MATRIX/api/conversations $AUTH -H "Content-Type: application/json" -d '{"agent_id": "agent-b5b043fe", "new": true}'
+```
+
+```json
+{"id": "conv-7a10c2d4", "kind": "dm", "project_id": null, "agent_id": "agent-b5b043fe", "primary": false,
+ "title": "新会话", "owner_id": "user-05730ea0", "status": "idle", "archived": false, "blocked": false, "resumable": [],
+ "message_count": 0, "last_message": "", "created_at": 1795680012.4, "updated_at": 1795680012.4}
+```
+
+列出已有的私聊会话：`GET /api/network` 的 `conversations` 里筛 `kind == "dm"`，按 `agent_id` 分组，`primary` 区分主会话。
 
 ### 6. 消息与附件
 

@@ -2885,10 +2885,23 @@ function renderConvList() {
       + (folded ? "" : mine.map((x) => item(x.id, opened(x), "", x.title, x, "nested")).join(""));
   }).join("") || '<li class="empty">还没有项目</li>';
 
-  // 只列出聊过的私聊（以及当前打开的那个）；要和新的 Agent 私聊，在 Agent 卡片上点“对话”
-  $("#dm-list").innerHTML = live.filter((c) => c.kind === "dm" && c !== home && (c.message_count || opened(c)))
-    .sort((a, b) => b.updated_at - a.updated_at)
-    .map((c) => item(c.id, opened(c), avatar(aname(c.agent_id), "sm"), aname(c.agent_id), c)).join("")
+  // 只列出聊过的私聊（以及当前打开的那个）；要和新的 Agent 私聊，在 Agent 卡片上点“对话”。
+  // 每个 Agent 一行（主会话），另开的会话挂在下面；助理的主会话在侧栏顶部，另开的会话列在最前面
+  const shown = (c) => c.message_count || opened(c);
+  const extra = (aid) => live.filter((x) => x.kind === "dm" && !x.primary && x.agent_id === aid && shown(x))
+    .sort((a, b) => b.updated_at - a.updated_at);
+  const nested = (aid) => extra(aid).map((x) => item(x.id, opened(x), "", x.title, x, "nested")).join("");
+  const mains = live.filter((c) => c.kind === "dm" && c.primary && c !== home);
+  const others = [...new Set(live.filter((c) => c.kind === "dm" && !c.primary && shown(c)).map((c) => c.agent_id))]
+    .filter((aid) => aid !== S.me?.assistant_id && !mains.some((m) => m.agent_id === aid));
+  const groups = [...mains.filter((c) => shown(c) || extra(c.agent_id).length), ...others.map((aid) => ({ agent_id: aid, orphan: true }))]
+    .sort((a, b) => Math.max(b.updated_at || 0, ...extra(b.agent_id).map((x) => x.updated_at))
+      - Math.max(a.updated_at || 0, ...extra(a.agent_id).map((x) => x.updated_at)));
+  const helperSessions = home ? extra(home.agent_id).map((x) => item(x.id, opened(x), avatar(aname(x.agent_id), "sm"),
+    `${aname(x.agent_id)} · ${x.title}`, x)).join("") : "";
+  $("#dm-list").innerHTML = helperSessions + groups.map((c) => (c.orphan
+    ? item(`dm-${c.agent_id}`, false, avatar(aname(c.agent_id), "sm"), aname(c.agent_id), null)
+    : item(c.id, opened(c), avatar(aname(c.agent_id), "sm"), aname(c.agent_id), c)) + nested(c.agent_id)).join("")
     || '<li class="empty">还没有私聊。在 Agent 卡片上点“对话”开始。</li>';
 
   const archived = convs.filter((c) => c.archived);
@@ -2900,7 +2913,7 @@ function renderConvList() {
 }
 
 // 侧栏顶部的“助理”：和当前助理的私聊（换了助理就跟着换）
-const homeConv = () => S.snap?.conversations.find((c) => c.kind === "dm" && !c.archived && c.agent_id === S.me?.assistant_id);
+const homeConv = () => S.snap?.conversations.find((c) => c.kind === "dm" && c.primary && !c.archived && c.agent_id === S.me?.assistant_id);
 
 // 侧栏里的弹出菜单（“更多”、账号）：点按钮开关，点外面、按 Esc、焦点离开就关，上下键在项之间移动
 // 左侧栏宽度可拖动：拖右边缘的竖条，或聚焦后用左右键；双击恢复默认。宽度记在本机（localStorage）
@@ -3336,6 +3349,9 @@ function renderThread() {
   const head = sess
     ? `<span class="avatar session" aria-hidden="true">›</span><div class="info"><h2 class="panel-title" style="margin:0">${esc(c.title)} ${pill(c.status)}</h2>
         <div class="muted">${c.archived ? "已归档，只读" : `项目会话 · ${esc(g?.name || "")} · ${peer ? `没 @ 时由 ${esc(peer.name)} 回答` : "@ 谁谁接"}，只有你看得到`}</div></div>`
+    : dm && !c.primary
+    ? `${avatar(peer?.name)}<div class="info"><h2 class="panel-title" style="margin:0">${esc(c.title)} ${pill(c.status)}</h2>
+        <div class="muted">${c.archived ? "已归档，只读" : `${c.is_home ? "助理" : "私聊"} ${esc(peer?.name || "")} 的另一个会话 · 记录和工作目录与主会话分开，${esc(peer?.name || "它")}的长期记忆（私有目录）共用`}</div></div>`
     : dm && c.is_home
     ? `${avatar(peer?.name)}<div class="info"><h2 class="panel-title" style="margin:0">助理 ${pill(c.status)}</h2>
         <div class="muted">你和助理 ${esc(peer?.name || "")} · 只有你看得到 · 它看得到你各个项目的进展，替你起草消息、按你的话定时提醒</div></div>`
@@ -3345,7 +3361,12 @@ function renderThread() {
     : `<span class="avatar group" aria-hidden="true" style="background:${g ? gcolor(g.id) : "var(--surface-3)"}">#</span>
        <div class="info"><h2 class="panel-title" style="margin:0">${esc(c.title)} ${pill(c.status)}</h2>
         <div class="muted">${c.archived ? "已归档，只读" : `${g?.shared ? "共享项目 · " : ""}${c.members.length} 名成员 · @ 谁，谁接任务${g?.description ? ` · ${esc(g.description)}` : ""}`}</div></div>`;
-  const actions = sess ? (c.archived
+  const dmNew = '<button type="button" class="ghost" id="dm-new" title="和它另开一个会话：记录、工作目录分开，长期记忆共用">新会话</button>';
+  const actions = dm && !c.primary ? (c.archived
+      ? '<button type="button" class="ghost" id="sess-restore">恢复</button><button type="button" class="danger" id="conv-del">删除</button>'
+      : `${dmNew}<button type="button" class="ghost" id="sess-rename">改名</button><button type="button" class="ghost" id="sess-archive">归档</button>`)
+    : dm && !c.archived ? `${dmNew}<button type="button" class="ghost" id="conv-clear" title="清空聊天记录，从新的会话开始">清空记录</button>`
+    : sess ? (c.archived
       ? `${g ? '<button type="button" class="ghost" id="sess-restore">恢复</button>' : ""}<button type="button" class="danger" id="conv-del">删除</button>`
       : '<button type="button" class="ghost" id="sess-rename">改名</button><button type="button" class="ghost" id="sess-archive">归档</button>')
     : c.archived ? '<button type="button" class="danger" id="conv-del">删除</button>'
@@ -3386,6 +3407,12 @@ function renderThread() {
       await reload(); location.hash = r.id;
     }
     catch (err) { alert(err.message); }
+  });
+  $("#dm-new")?.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/conversations", { method: "POST", body: { agent_id: c.agent_id, new: true } });
+      await reload(); location.hash = r.id;
+    } catch (err) { alert(err.message); }
   });
   const patchSession = async (body) => {
     try { await api(`/api/sessions/${c.id}`, { method: "PATCH", body }); await reload(); } catch (err) { alert(err.message); }
