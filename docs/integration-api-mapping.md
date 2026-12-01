@@ -762,11 +762,11 @@ SSE 事件对照：
 | 旧事件 | 旧数据 | 新事件 | 新数据 / 怎么认 |
 |---|---|---|---|
 | `session`（第一条） | `{session_id}` | 没有 | 会话 id 来自请求 1；流的起点用请求 2 的 `seq` |
-| `delta` | `{text}`：入口 Agent 逐段的话 | `message.delta` | `data.text` 是这一批新增的字，按 `stream_id` 拼；`seq` 为 `null`、不能补发。现在只有外部平台 Agent 有，其余 Agent 的回答在一轮结束时整条到 |
+| `delta` | `{text}`：入口 Agent 逐段的话 | `message.delta` | `data.text` 是这一批新增的字，按 `stream_id` 拼，`data.reply_to` 是它在回答的问题；`seq` 为 `null`、不能补发。现在只有外部平台 Agent 有，其余 Agent 的回答在一轮结束时整条到 |
 | `done` | `{text}`：完整回答 | `message.added` + `conversation.updated`（`idle`）+ 关流 | `message.role == "agent"` 且 `message.reply_to` 里有这条问题的 id 的那几条（委托时可能先有一条“已交给…”）；`idle` 才算做完 |
-| `tool` | `{name, input: {brief}}` | `run.progress`（`step.kind == "tool"`） | `step.tool`、`step.brief`；委托里执行方的工具也推给看得到这个会话的人 |
+| `tool` | `{name, input: {brief}}` | `run.progress`（`step.kind == "tool"`） | `step.tool`、`step.brief`；调用结束另有一条 `step.kind == "result"`，`step.call_id` 相同；`data.reply_to` 是这一轮在回答的问题。委托里执行方的工具也推给看得到这个会话的人 |
 | `progress`（`kind: text`） | 执行方中途的话 | `run.progress`（`step.kind == "text"`） | 会话里 Agent 中途的话照推 |
-| `progress`（`kind: task`） | 委托建了、换了状态 | `conversation.updated`（`waiting`）；回复 `steps` 里的 `delegate` 一步 | 委托详情：`GET /api/tasks/{task_id}`，看得到这个会话的人都能看 |
+| `progress`（`kind: task`） | 委托建了、换了状态 | `task.created` / `task.updated`（`task.delegator_name` / `delegatee_name`、`task.reply_to`）；`conversation.updated`（`waiting`）；回复 `steps` 里的 `delegate` 一步 | 委托详情：`GET /api/tasks/{task_id}`，看得到这个会话的人都能看 |
 | `progress`（`kind: heartbeat`） | `{elapsed_s, working}` | 注释行 `: keepalive` | 每 15 秒；没有 `working` |
 | `error` | `{message}` | `message.added`（`role == "system"`，失败说明） | 看得到会话的人都收得到；读者可以续接（`POST …/seats/{agent_id}/resume`） |
 | 15 分钟超时的 `error` | | 没有 | 异步了，没有这个上限 |
