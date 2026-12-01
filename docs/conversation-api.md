@@ -172,6 +172,8 @@ Agent 运行中停下来问人（`ask_user_question`），它一直等到有回�
 | `id` | string | 提问 id |
 | `agent_id` / `agent_name` | string | 谁问的 |
 | `conversation_id` | string | 卡片出现在哪个会话 |
+| `context_kind` / `context_id` | string | 哪一次执行问的（同 `run.progress` 的 `context` / `context_id`）：和过程里那次 `ask_user_question` 对上靠它，见 4.4 |
+| `reply_to` | string[] | 提问的那一轮在回答哪些用户消息：卡片挂在哪个问题下面 |
 | `target_user_id` | string? | 等谁回答 |
 | `items` | object[] | 一批问题，见下 |
 | `status` | string | `pending` 等回答 / `answered` 已回答 / `cancelled` 作废（不回答、超时、那一轮结束） |
@@ -394,7 +396,8 @@ sequenceDiagram
     M-->>B: 200 消息（seq）
     B->>M: GET /api/events?conversation={conv_id}&since={seq}&until=idle
     A->>M: ask_user_question（哪一次出差？选项：北京 / 上海）
-    M-->>B: question.updated（status = pending，target_user_id = 会话主人）
+    M-->>B: run.progress（step: kind = tool，tool = ask_user_question，call_id = c1，status = running）
+    M-->>B: question.updated（status = pending，target_user_id = 会话主人，context_id 同上，reply_to = [这条消息]）
     Note over B: 给用户看问题与选项
     alt 按选项回答
         B->>M: POST /api/questions/{question_id} {answers: [{id, selected: ["上海"]}]}
@@ -405,12 +408,17 @@ sequenceDiagram
     end
     M->>A: 那次工具调用拿到回答，继续这一轮
     M-->>B: question.updated（status = answered）
+    M-->>B: run.progress（step: kind = result，call_id = c1，status = completed）
     A->>M: 最终回答
     M-->>B: message.added（role = agent）
     M-->>B: conversation.updated（status = idle），关流
 ```
 
 - 等回答期间会话状态一直是 `thinking`，`until=idle` 不会关流。
+- 怎么把问题卡片和过程里的那一步对上：过程里 `ask_user_question` 那一步（`step.kind == "tool"`）和它结束时的 `result` 一步 `call_id` 相同；
+  提问对象没有 `call_id`（问题是提问插件直接交给网络的，拿不到调用 id），用 `context_id` 对：工具在等回答时那一轮停着，
+  同一个 `context_id` 同时最多只有一个 `pending` 的提问。`reply_to` 告诉你它是哪个问题引出的。
+- Agent 的所有者另外收到 `tool.call`（`tool: "ask_user_question"`、同一个 `call_id`、`input` 里是原始的问题），只给所有者，业务系统用 `run.progress` 就够了。
 - 项目会话里，会话主人的下一条消息就算回答，不再为它另排一轮。
 - 不想回答：`POST /api/questions/{question_id} {decline: true}`，Agent 拿到“没有得到回答”，自己决定怎么继续。60 分钟没人答也作废。
 - 委托里的执行方提问，先问委托方 Agent，委托方决定不了才转给人，转过来的提问同样出现在这个会话里。

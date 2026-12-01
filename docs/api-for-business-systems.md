@@ -218,8 +218,11 @@ Agent 运行中向人提的一批问题（它停下来等回答）。
 |---|---|---|
 | `id` | string | 提问 id |
 | `agent_id` / `agent_name` | string | 谁问的 |
-| `conversation_id` | string | 在哪个对话里 |
+| `conversation_id` | string | 在哪个对话里（委托里是委托链起点的对话） |
+| `context_kind` / `context_id` | string | 哪一次执行问的：`seat` + `<conv_id>/<agent_id>`，或 `task` + 委托 id；同 `run.progress` 的 `context` / `context_id` |
+| `reply_to` | string[] | 提问的那一轮在回答哪些用户消息（同回答的 `reply_to`）；看不到那个对话的人没有这个字段 |
 | `target_user_id` | string? | 等谁回答 |
+| `target_agent_id` / `target_agent_name` | string? | 委托里先问委托方 Agent 时是它；转给人以后为 `null`、`target_user_id` 有值 |
 | `items` | object[] | 一批问题：`{id, question, header?, detail?, options: [{label, description?}], multi_select}` |
 | `status` | string | `pending` 等回答 / `answered` / `cancelled` |
 | `answers` | object[] | 已有的回答：`{id, selected: [选项的 label], custom?}` |
@@ -1069,6 +1072,17 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | `tool` | `call_id`、`tool`、`brief`（≤120）、`status: "running"`、`ts` | 开始调一个工具；`brief` 是一行输入摘要 | `{"kind": "tool", "call_id": "call-1", "tool": "read_file", "brief": "attachments/invoice.pdf", "status": "running", "ts": 1795678004.9}` |
 | `result` | `call_id`、`status`（`completed` / `failed`） | 那次调用结束：按 `call_id` 更新上一条 `tool` 的状态；**没有工具输出** | `{"kind": "result", "call_id": "call-1", "status": "completed"}` |
 
+**一次工具调用对应哪些事件**：同一个 `call_id` 把它们串起来。
+
+| 顺序 | 事件 | 谁收得到 | 说明 |
+|---|---|---|---|
+| 1 | `tool.call`（`call_id`、`tool`、`input` 原始参数） | 只给 Agent 的所有者 | 调用开始 |
+| 2 | `run.progress`，`step.kind == "tool"`（`call_id`、`tool`、`brief`、`status: running`） | 看得到对话的人 | 同一次调用，只有一行摘要；业务系统、网页都用它 |
+| 3 | `question.updated` / `approval.updated`（只在 `ask_user_question`、要审批的调用时） | 问题交给的人 / 审批的决定人 | 这次调用停下来等人；对象里没有 `call_id`，用 `context_id` 对上（同一个执行上下文同时最多一个在等） |
+| 4 | `run.progress`，`step.kind == "result"`（`call_id`、`status`） | 看得到对话的人 | 调用结束：按 `call_id` 把第 2 步的状态改成 `completed` / `failed` |
+
+`ask_user_question` 的完整时序见 [conversation-api.md](conversation-api.md) 4.4。
+
 **委托摘要**（`task.created` / `task.updated` 的 `task`）里业务系统用得到的字段：
 
 | 字段 | 类型 | 说明 |
@@ -1092,6 +1106,31 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | `created_at` / `delivered_at` / `finished_at` | number? | 时间 |
 
 摘要里还有一些给网页用的字段（会话 id、推送指纹等），忽略即可。交付全文、证据看 `GET /api/tasks/{task_id}`（同样跟着委托所在的对话走）。
+
+**`task.created` 和 `task.updated`**：两者推的都是委托**推送那一刻的完整摘要**，所以内容几乎一样，区别只在什么时候推。
+
+| | `task.created` | `task.updated` |
+|---|---|---|
+| 推几次 | 每个委托一次 | 之后每次变化一次 |
+| 什么时候 | 委托刚建出来：一般 `status: running`、`summary: null`；一建就被拒（超深度、成环等）时是 `rejected` | 追加了进展（还在等子委托，`notes` 多了一条）、端侧不在线（`waiting`）、交付（`in_review`，带 `summary`、`delivered_at`）、验收（`completed`）、退回（又是 `running`，`revisions` +1）、失败（`failed`，带 `error`）、续接（`retries` +1） |
+| 比较什么 | | `status`、`summary`、`notes`、`delivered_at` / `finished_at`、`revisions`、`retries` |
+
+客户端两种都按 `task.id` 覆盖写入（没有就新建）即可；`created` 只用来知道这是个新节点：`parent_task_id` 为 `null` 的直接挂在对话里
+（按 `task.reply_to` 挂到问题下，回答消息的 `task_ids` 也指向它），否则挂在上一级委托下面。
+
+##### 用事件渲染：提问、审批与确认、委托与知识
+
+套路都一样：**打开会话或看板时先 `GET` 拿全量，之后用事件增量更新；卡片显示什么、有没有按钮看 `status`**。事件里的对象是推送那一刻的样子，
+断线重连或对不上时以 `GET /api/conversations/{conv_id}`（`tasks`、`questions`、`approvals`、`held`、`proposals`）和 `GET /api/tasks/{task_id}` 为准。
+
+| 事件 | 卡片给谁、放在哪 | 卡片上显示 | 操作 | 什么时候收起 |
+|---|---|---|---|---|
+| `question.updated` | `target_user_id` 是自己：会话里（会话详情的 `questions`，`can_answer`），按 `reply_to` 挂到问题下；看板的“待我处理” | `items` 的问题、选项、能不能多选；`agent_name` 谁问的 | `POST /api/questions/{question_id}` `{answers: [{id, selected}]}` 或 `{decline: true}`；也可以直接在会话里回复 | `status` 变成 `answered` / `cancelled` |
+| `approval.updated` | `owner_id` 是自己（Agent 的所有者，或连接器的授权人）：会话详情的 `approvals`（`can_decide`）、看板；会话里还有一条只给他的 `role: system` 消息“…等你同意”（带 `reply_to`） | `kind`（`sandbox` 工作区外溢 / `connector` 第一次用别人的连接器 / `connector_write` 写操作）、`tool`、`reason`、`args`（写操作实际要发出的参数，照原样显示） | `POST /api/approvals/{approval_id}` `{allow, note?, scope: once / project}`（网页用） | `allowed` / `rejected` / `cancelled` |
+| `held.updated` | 只推给所有者：会话详情的 `held`、看板。别人在会话里看到的是一条 `role: event`、带 `held_id` 的消息“X 的回复要先给它的所有者确认” | `text` 回复正文、`source_names` 用到了哪里的资料、`audience_emails` 会被谁看到 | `POST /api/held/{held_id}` `{action: send / grant / rewrite}`（网页用） | 发出后会话里来一条正式回复（`message.added`，`reply_to` 不变） |
+| `proposal.updated` | 审核的人：会话详情的 `proposals` | 提议什么（`kind`：新建成员、装插件……）、`name`、`reason` | `POST /api/proposals/{proposal_id}/approve`（插件是 `/install`）、`/reject`（网页用） | 有结果后 |
+| `task.created` / `task.updated` | 看得到委托所在对话的人：委托树（回答消息的 `task_ids` 是树根，下面按 `parent_task_id` 挂） | “`delegator_name` → `delegatee_name`：`delegation.mission`”、`status`、交付后 `summary`；执行方正在做什么看 `context: task`、`context_id` 是这个委托的 `run.progress`，打开详情时先用 `GET /api/tasks/{task_id}` 的 `live` 补上已有的 | 委托详情的 `stoppable` / `retryable` 为真时：终止 `POST /api/tasks/{task_id}/stop`、续接 `POST /api/tasks/{task_id}/retry`（见 [task-tracking-api.md](task-tracking-api.md)） | 一直留着，状态变成 `completed` / `failed` / `rejected` |
+| `knowledge.shared` | 网页用：在委托节点或会话里标一行小字 | `from_agent` → `to_agent`、`keys`；没共享成的在 `denied` | 无 | 无 |
 
 ### 8. 设备（端侧连接器）
 
