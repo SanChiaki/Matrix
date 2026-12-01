@@ -138,6 +138,8 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 - 用户自己的消息、成员变动等是 `[]`。
 
 按问题取回答：`role == "agent"` 且 `reply_to` 里有那条用户消息的 id。
+过程也一样：`run.progress`、`message.delta`、`task.*`（`task.reply_to`）、`question.updated`（`question.reply_to`）这些出自某一轮、某个委托的事件都带同样的 `reply_to`（2.7），
+按它把过程、逐字输出、提问、委托挂到对应的问题下面。
 
 ### 2.4 附件说明
 
@@ -213,10 +215,10 @@ data: {"seq": null, "type": "message.delta", "ts": 1795677858.40, "data": {...}}
 | `message.added` | `conversation_id`、`message`（消息对象，已裁剪） | 会话里多了一条消息；`message.role == "agent"` 是回答 | 看得到这个会话、也看得到这条消息的人 |
 | `conversation.updated` | `conversation`（会话对象，**推送那一刻**的样子） | 状态、标题、默认成员、归档变了 | 看得到这个会话的人 |
 | `conversation.deleted` | `conversation_id` | 会话被删了 | 所有用户（只带 id） |
-| `run.progress` | `context`（`seat` / `task`）、`context_id`、`agent_id`、`conversation_id`、`step` | Agent 跑了一步；`context: seat` 时 `context_id` 是 `<conv_id>/<agent_id>` | 看得到过程的人（2.5） |
-| `question.updated` | `question`（提问对象） | 有问题等这个人回答，或问题已回答、作废 | 问题交给的人、提问 Agent 的所有者 |
-| `task.created` / `task.updated` | `task`（委托摘要） | 会话里发起的委托建了、换了状态 | 看得到这个会话的人 |
-| `message.delta` | `context`、`context_id`、`agent_id`、`conversation_id`、`stream_id`、`offset`、`text`、`done`、`discarded` | Agent 逐字输出（**临时事件**：`seq` 为 `null`、没有 `id:` 行、不能补发） | 同 `run.progress` |
+| `run.progress` | `context`（`seat` / `task`）、`context_id`、`agent_id`、`conversation_id`、`reply_to`、`step` | Agent 跑了一步；`context: seat` 时 `context_id` 是 `<conv_id>/<agent_id>` | 看得到过程的人（2.5） |
+| `question.updated` | `question`（提问对象，带 `reply_to`） | 有问题等这个人回答，或问题已回答、作废 | 问题交给的人、提问 Agent 的所有者 |
+| `task.created` / `task.updated` | `task`（委托摘要：带 `delegator_name` / `delegatee_name`、`reply_to`） | 会话里发起的委托建了（`created`）、之后每次变化（`updated`：状态、交付、验收、退回、失败、续接、端侧上线后接着跑） | 看得到这个会话的人 |
+| `message.delta` | `context`、`context_id`、`agent_id`、`conversation_id`、`reply_to`、`stream_id`、`offset`、`text`、`done`、`discarded` | Agent 逐字输出（**临时事件**：`seq` 为 `null`、没有 `id:` 行、不能补发） | 同 `run.progress` |
 
 `run.progress` 的 `step` 比消息里的过程条目多一种：
 
@@ -697,7 +699,8 @@ curl $MATRIX/api/conversations/conv-fdfe42ba $AUTH
 
 **请求体**：无。
 
-**响应** 200：`{"ok": true}`；随后推 `conversation.deleted`。会话里的附件一并清掉。
+**响应** 200：`{"ok": true}`；随后推 `conversation.deleted`。会话里的附件，以及它在服务器上的工作目录、各席位的 dsh 状态目录一并删掉
+（会话里发起的委托有自己的目录与记录，不删；端侧 Agent 的目录在用户电脑上，不删；沙箱方式下执行面的目录在保留期后销毁）。
 
 ```bash
 curl -X DELETE $MATRIX/api/conversations/conv-fdfe42ba $AUTH

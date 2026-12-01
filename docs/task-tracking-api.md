@@ -120,6 +120,8 @@ sequenceDiagram
 | `conversation_id` | string | 委托链起点的对话 |
 | `project_id` | string | 所在项目 |
 | `delegator_id` / `delegatee_id` | string | 委托方 / 执行方 Agent |
+| `delegator_name` / `delegatee_name` | string? | 委托方 / 执行方 Agent 的名字（Agent 已删除时是 id） |
+| `reply_to` | string[] | 只在 `task.*` 事件和委托详情里：委托链起点上那一轮在回答哪些用户消息（同回答的 `reply_to`）；看不到那个对话的人（如执行方的所有者看不到发起它的项目会话）没有这个字段 |
 | `parent_task_id` | string? | 上一级委托；`null` = 直接从对话里发起 |
 | `depth` | integer | 第几层（从对话直接发起的是 1） |
 | `delegation` | object | 交代了什么：`{mission, expected_outcome, authority, constraints, share}` |
@@ -321,7 +323,8 @@ curl $MATRIX/api/tasks/task-5e21 $AUTH
 
 ```json
 {"id": "task-5e21", "conversation_id": "conv-fdfe42ba", "project_id": "prj-2ed74cc5",
- "delegator_id": "agent-b5b043fe", "delegatee_id": "agent-25b39643", "parent_task_id": null, "depth": 1,
+ "delegator_id": "agent-b5b043fe", "delegator_name": "报销助手", "delegatee_id": "agent-25b39643", "delegatee_name": "合同审核",
+ "reply_to": ["msg-0b850190"], "parent_task_id": null, "depth": 1,
  "delegation": {"mission": "核对合同付款与违约条款", "expected_outcome": "逐条结论",
                 "authority": [], "constraints": ["不要联系对方公司"], "share": []},
  "status": "in_review", "summary": "付款条款没有问题，违约金偏高", "error": null,
@@ -392,12 +395,12 @@ curl -o 核对结论.md "$MATRIX/api/tasks/task-5e21/files/%E6%A0%B8%E5%AF%B9%E7
 | `type` | `data` | 用来更新什么 | 谁收得到 |
 |---|---|---|---|
 | `request.updated` | `conversation_id`、`request`（用户任务卡片） | 用户任务的状态、摘要、挂的委托 | 下发的人、接任务的 Agent 的所有者 |
-| `task.created` / `task.updated` | `task`（委托摘要） | 委托树：新节点、状态、摘要 | 看得到委托所在对话的人、委托两端的所有者 |
+| `task.created` / `task.updated` | `task`（委托摘要，带 `delegator_name` / `delegatee_name`、`reply_to`） | 委托树：`created` 是新节点（只推一次），`updated` 是之后的每次变化：状态、摘要、交付、验收、退回、失败、续接、端侧上线后接着跑 | 看得到委托所在对话的人、委托两端的所有者 |
 | `message.added` | `conversation_id`、`message` | 接任务的 Agent 的回答（`reply_to`、`task_ids`、`steps`）、任务登记 / 交付 / 验收记录 | 看得到对话的人 |
-| `run.progress` | `context`、`context_id`、`agent_id`、`conversation_id`、`step` | `context: seat`：接任务的 Agent 正在做什么；`context: task`：某个委托的执行方正在做什么（`context_id` 是委托 id） | 看得到对话的人（委托里的跟着委托所在的对话走） |
-| `message.delta` | `context`、`context_id`、`agent_id`、`conversation_id`、`stream_id`、`offset`、`text`、`done`、`discarded` | 某个 Agent 正在逐字说的话（`context: task` 时是委托的执行方）；说完后整段出现在 `run.progress` 和回复里 | 同 `run.progress` |
+| `run.progress` | `context`、`context_id`、`agent_id`、`conversation_id`、`reply_to`、`step` | `context: seat`：接任务的 Agent 正在做什么；`context: task`：某个委托的执行方正在做什么（`context_id` 是委托 id） | 看得到对话的人（委托里的跟着委托所在的对话走） |
+| `message.delta` | `context`、`context_id`、`agent_id`、`conversation_id`、`reply_to`、`stream_id`、`offset`、`text`、`done`、`discarded` | 某个 Agent 正在逐字说的话（`context: task` 时是委托的执行方）；说完后整段出现在 `run.progress` 和回复里 | 同 `run.progress` |
 | `conversation.updated` | `conversation` | 对话状态：`waiting` 表示还有没做完的工作（委托还在做、已交付待委托方验收、通知还在收件箱里） | 看得到对话的人 |
-| `question.updated` | `question` | Agent（含委托里的执行方）停下来问人 | 问题交给的人、提问 Agent 的所有者 |
+| `question.updated` | `question`（带 `reply_to`） | Agent（含委托里的执行方）停下来问人 | 问题交给的人、提问 Agent 的所有者 |
 
 ```bash
 curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=2210" $AUTH

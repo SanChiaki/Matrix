@@ -234,7 +234,8 @@ def test_reply_target_rules(tmp_path: Path):
 
     net.send_message(chat.id, "@A 研究一下", background=False, actor=alice)
     t = next(iter(net.store.tasks.values()))
-    assert t.reply_to and "reply_to" not in t.to_dict() and "reply_to" not in net.task_detail(t.id, bob)
+    assert t.reply_to and "reply_to" not in t.to_dict()
+    assert net.task_detail(t.id, bob)["reply_to"] == t.reply_to         # 看得到群聊的人：带回答对象
     assert t.to_dict(full=True)["reply_to"] == t.reply_to               # 保存的照样有
 
 
