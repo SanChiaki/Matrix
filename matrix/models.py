@@ -847,6 +847,7 @@ class Approval:
     connection_id: str | None = None
     scope: str = ""
     args: dict[str, Any] = field(default_factory=dict)
+    reply_to: list[str] = field(default_factory=list)  # 申请出自的那一轮在回答哪些人的消息（Message.reply_to）
     created_at: float = field(default_factory=time.time)
     decided_at: float | None = None
 
@@ -878,6 +879,7 @@ class Question:
     answers: list[dict[str, Any]] = field(default_factory=list)  # [{id, selected: [label…], custom?}]
     answered_by: str | None = None       # 人的 id 或 Agent 的 id
     note: str = ""                       # 作废原因
+    reply_to: list[str] = field(default_factory=list)  # 提问的那一轮在回答哪些人的消息（Message.reply_to）
     created_at: float = field(default_factory=time.time)
     answered_at: float | None = None
 

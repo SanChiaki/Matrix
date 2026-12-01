@@ -1861,7 +1861,9 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
 
     @app.post("/api/tasks/{task_id}/retry")
     def retry(task_id: str, body: NoteIn, user: Me) -> dict:
-        return network.retry_task(task_id, body.note, actor=user.id).to_dict()
+        t = network.retry_task(task_id, body.note, actor=user.id)
+        with network._lock:
+            return network._task_dict(t)
 
     @app.get("/api/knowledge/{key}")
     def knowledge(key: str, user: Me) -> dict:
@@ -1883,13 +1885,16 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
 
     @app.post("/api/approvals/{approval_id}")
     def decide(approval_id: str, body: DecisionIn, user: Me) -> dict:
-        return network.decide_approval(approval_id, body.allow, actor=user.id, note=body.note, scope=body.scope).to_dict()
+        ap = network.decide_approval(approval_id, body.allow, actor=user.id, note=body.note, scope=body.scope)
+        with network._lock:
+            return network._scrub_reply_to(ap.to_dict(), user.id)
 
     @app.post("/api/questions/{question_id}")
     def answer(question_id: str, body: AnswerIn, user: Me) -> dict:
         q = network.answer_question(question_id, [a.model_dump() for a in body.answers], actor=user.id,
                                     decline=body.decline, note=body.note)
-        return network.question_view(q)
+        with network._lock:
+            return network.question_view(q, user.id)
 
     # ---- 事件流（按用户过滤） ----
     @app.get("/api/events")

@@ -598,6 +598,8 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AUTH -H "Content-Type: applica
 #### `DELETE /api/conversations/{conv_id}`：删除会话
 
 只能删**已归档**的：项目会话、另开的私聊会话归档后能删；群聊、私聊主会话不能归档，所以也删不了（可以清空聊天记录）。
+删掉时，会话的附件、它在服务器上的工作目录、各席位的 dsh 状态目录一起删（会话里发起的委托有自己的目录与记录，不删；
+端侧 Agent 的目录在用户电脑上，不删；沙箱方式下执行面的目录在保留期后销毁）。
 
 **返回** 200：`{"ok": true}`。
 
@@ -936,6 +938,11 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 - **只加不改**：新版本可能加新的事件类型、给 `data` 加字段。不认识的类型、字段忽略即可。
 - **稳定程度**：标“稳定”的是业务系统可以依赖的；标“网页用”的是给 Matrix 自己的网页、审计用的，字段可能随版本变，不建议依赖。
 - 下面表格里的“示例”只写 `data` 部分，省略的字段写作 `…`。
+- **`reply_to`：这个事件对应哪条（哪几条）用户消息**。凡是出自某一轮、某个委托的事件都带它（消息 id 数组，同消息的 `reply_to`）：
+  运行过程（`run.progress`、`message.delta`、`run.stopping` 和只给所有者的运行细节）、委托（`task.*` 的 `task.reply_to`、`knowledge.shared`）、
+  提问（`question.reply_to`）、审批（`approval.reply_to`）。这一轮没在回答任何人（定时、插件叫来看）时是 `[]`；
+  委托交回后汇总的那一轮、续接的那一轮沿用原来的；委托里是委托链起点上那一轮的。
+  看得到事件、看不到它所在对话的人（比如执行方 Agent 的所有者看不到发起委托的项目会话）收到的事件里**没有** `reply_to`（不变量 18）。
 
 ##### 会话与消息
 
@@ -943,19 +950,20 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 |---|---|---|---|---|---|
 | `message.added` | 稳定 | 对话里多了一条消息（人发的、Agent 的回答、系统说明、成员变动等事件） | 看得到这个对话、也看得到这条消息的人（消息带 `audience` 的只给那几个人，如端侧不在线的排队说明只给 Agent 的所有者） | `conversation_id`：string，哪个对话<br>`message`：消息对象，已按这个用户裁剪（见下方“消息的裁剪”） | `{"conversation_id": "conv-fdfe42ba", "message": {"id": "msg-91f0", "role": "agent", "text": "打车费凭发票和行程单报销……", "agent_id": "agent-b5b043fe", "user_id": null, "mentions": [], "attachments": [], "steps": [], "wake": [], "task_ids": [], "answers": null, "reply_to": ["msg-0b850190"], "stream_id": "st-7c1a90e2", "ts": 1795678011.3}}` |
 | `conversation.updated` | 稳定 | 对话的状态（`idle` / `thinking` / `waiting`）、标题、默认成员、归档、中断变了 | 看得到这个对话的人 | `conversation`：会话对象（摘要），`seats` 只含这个用户能管的 Agent，`resumable` 是他能续接的 | `{"conversation": {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe", "title": "出差的打车费怎么报", "owner_id": "user-05730ea0", "status": "idle", "archived": false, "blocked": false, "resumable": [], "message_count": 4, "last_message": "打车费凭发票……", "seats": {}, "created_at": 1795677856.26, "updated_at": 1795678011.3}}` |
-| `message.delta` | 稳定 | **临时事件**：Agent 正在逐字输出的一段又多了几个字，做打字机效果用 | 同 `run.progress`；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者 | `context` / `context_id`、`agent_id`、`conversation_id`、`stream_id`、`offset`、`text`、`done`、`discarded`（见下方“逐字输出”） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "conversation_id": "conv-fdfe42ba", "stream_id": "st-7c1a90e2", "offset": 6, "text": "和行程单报销，", "done": false, "discarded": false}` |
+| `message.delta` | 稳定 | **临时事件**：Agent 正在逐字输出的一段又多了几个字，做打字机效果用 | 同 `run.progress`；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者 | `context` / `context_id`、`agent_id`、`conversation_id`、`reply_to`、`stream_id`、`offset`、`text`、`done`、`discarded`（见下方“逐字输出”） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "conversation_id": "conv-fdfe42ba", "stream_id": "st-7c1a90e2", "offset": 6, "text": "和行程单报销，", "done": false, "discarded": false}` |
 | `conversation.deleted` | 稳定 | 对话被删了 | 所有用户（对话已经不在，只带 id，不泄露内容） | `conversation_id`：string | `{"conversation_id": "conv-fdfe42ba"}` |
 
 ##### 运行过程
 
 运行事件的 `context` / `context_id` 说明是哪一次执行：`seat` + `<conv_id>/<agent_id>` 是 Agent 在一个对话里的一轮；`task` + `task-…` 是 Agent 执行一个委托。
+下面每个运行事件的 `data` 都另有 `reply_to`（见“通用规则”），表里不再逐个写。
 
 | 事件 | 稳定程度 | 含义 | 谁收得到 | `data` 结构 | 示例（`data`） |
 |---|---|---|---|---|---|
-| `run.progress` | 稳定 | Agent 跑了一步：说了一段话、开始调一个工具、一次调用结束 | 看得到这个对话的人（群聊是项目的全部参与者，项目会话是开会话的人）；委托里执行方的过程也一样，跟着委托所在的对话走。中途的话（`text` 一步）同 `message.delta` 的限制 | `context`、`context_id`、`agent_id`、`conversation_id`（委托是委托链起点的对话）<br>`step`：这一步（见下方“过程的一步”） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-25b39643", "agent_id": "agent-25b39643", "conversation_id": "conv-fdfe42ba", "step": {"kind": "tool", "call_id": "call-1", "tool": "read_file", "brief": "attachments/invoice.pdf", "status": "running", "ts": 1795678004.9}}` |
+| `run.progress` | 稳定 | Agent 跑了一步：说了一段话、开始调一个工具、一次调用结束 | 看得到这个对话的人（群聊是项目的全部参与者，项目会话是开会话的人）；委托里执行方的过程也一样，跟着委托所在的对话走。中途的话（`text` 一步）同 `message.delta` 的限制 | `context`、`context_id`、`agent_id`、`conversation_id`（委托是委托链起点的对话）、`reply_to`<br>`step`：这一步（见下方“过程的一步”） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-25b39643", "agent_id": "agent-25b39643", "conversation_id": "conv-fdfe42ba", "reply_to": ["msg-0b850190"], "step": {"kind": "tool", "call_id": "call-1", "tool": "read_file", "brief": "attachments/invoice.pdf", "status": "running", "ts": 1795678004.9}}` |
 | `run.stopping` | 网页用 | 有人终止了这一轮，正在停 | 同 `run.progress` | `context`、`context_id`、`agent_id` | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe"}` |
 | `runtime.invoke` | 网页用 | 一轮开始调运行时 | 只给 Agent 的所有者（公共 Agent 是这一轮的调用方；委托里是执行方的所有者），下同 | `context`、`context_id`、`agent_id`、`resumed`（是否续接已有会话）、`authority`（这一轮的有效权限）、`network_tools`（有没有网络工具）、`model` | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "resumed": true, "authority": ["files.read"], "network_tools": true, "model": "deepseek-chat"}` |
-| `tool.call` | 网页用 | 调了一个工具（带原始参数，所以只给所有者；别人用 `run.progress`） | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`tool`、`input`（原始参数的前 160 字符） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "tool": "read_file", "input": "{\"path\": \"attachments/invoice.pdf\"}"}` |
+| `tool.call` | 网页用 | 调了一个工具（带原始参数，所以只给所有者；别人用 `run.progress`） | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`call_id`（同 `run.progress` 里那一步的 `call_id`）、`tool`、`input`（原始参数的前 160 字符） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "call_id": "call-1", "tool": "read_file", "input": "{\"path\": \"attachments/invoice.pdf\"}"}` |
 | `run.retry` | 网页用 | 这一轮出错，网络自动重试一次 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`error_class`、`error`（≤300） | `{"context": "task", "context_id": "task-5f2a", "agent_id": "agent-25b39643", "error_class": "timeout", "error": "模型响应超时"}` |
 | `skills.shadowed` | 网页用 | 同名技能被更高一层的盖住了 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`skills: [{name, from, by}]` | `{"context": "seat", "context_id": "…", "agent_id": "agent-b5b043fe", "skills": [{"name": "报销流程", "from": "我的", "by": "项目"}]}` |
 | `connector.suggested` | 网页用 | Agent 提醒所有者去授权一个连接器 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`connector` | `{"context": "seat", "context_id": "…", "agent_id": "agent-b5b043fe", "connector": "finance"}` |
@@ -970,15 +978,15 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 
 | 事件 | 稳定程度 | 含义 | 谁收得到 | `data` 结构 | 示例（`data`） |
 |---|---|---|---|---|---|
-| `task.created` / `task.updated` | 稳定 | 委托建了、换了状态（交付、验收、退回、失败、续接） | 看得到委托所在对话（委托链起点的对话）的人，此外委托两端 Agent 的所有者 | `task`：委托摘要（见下方“委托摘要”） | `{"task": {"id": "task-5f2a", "conversation_id": "conv-fdfe42ba", "project_id": "prj-2ed74cc5", "delegator_id": "agent-b5b043fe", "delegatee_id": "agent-25b39643", "parent_task_id": null, "depth": 1, "delegation": {"mission": "核对这张发票", "expected_outcome": "能不能报", …}, "status": "in_review", "summary": "发票有效，可以报", "error": null, "owners": ["user-64f8ac13"], "created_at": 1795678003.1, "delivered_at": 1795678009.8, …}}` |
+| `task.created` / `task.updated` | 稳定 | 委托建了、换了状态（交付、验收、退回、失败、续接） | 看得到委托所在对话（委托链起点的对话）的人，此外委托两端 Agent 的所有者 | `task`：委托摘要（见下方“委托摘要”），含两端 Agent 的名字 `delegator_name` / `delegatee_name` 与 `reply_to` | `{"task": {"id": "task-5f2a", "conversation_id": "conv-fdfe42ba", "project_id": "prj-2ed74cc5", "delegator_id": "agent-b5b043fe", "delegator_name": "报销助手", "delegatee_id": "agent-25b39643", "delegatee_name": "审核员", "reply_to": ["msg-0b850190"], "parent_task_id": null, "depth": 1, "delegation": {"mission": "核对这张发票", "expected_outcome": "能不能报", …}, "status": "in_review", "summary": "发票有效，可以报", "error": null, "owners": ["user-64f8ac13"], "created_at": 1795678003.1, "delivered_at": 1795678009.8, …}}` |
 | `knowledge.shared` | 网页用 | 一个 Agent 把知识共享给另一个 | 随委托共享时，看得到那个委托的人；在对话里直接共享时同 `run.progress` | `task_id`（`null` = 在对话里直接共享）、`context_id`（对话里共享时：哪个席位）、`from_agent` / `to_agent`、`keys`、`denied`（没共享成的） | `{"task_id": "task-5f2a", "from_agent": "agent-b5b043fe", "to_agent": "agent-25b39643", "keys": ["差旅标准"], "denied": []}` |
 
 ##### 提问、审批与确认
 
 | 事件 | 稳定程度 | 含义 | 谁收得到 | `data` 结构 | 示例（`data`） |
 |---|---|---|---|---|---|
-| `question.updated` | 稳定 | Agent 提了问题，或问题已回答、作废、转给了别人 | 问题交给的那个人，和提问 Agent 的所有者 | `question`：提问对象（见“提问对象”），另有 `target_agent_name`（委托里先问委托方 Agent 时是它的名字） | `{"question": {"id": "q-3a91", "agent_id": "agent-b5b043fe", "agent_name": "报销助手", "owner_id": "user-64f8ac13", "conversation_id": "conv-fdfe42ba", "project_id": "prj-2ed74cc5", "target_user_id": "user-05730ea0", "target_agent_id": null, "target_agent_name": null, "status": "pending", "items": [{"id": "trip", "question": "报哪一次出差？", "options": [{"label": "北京"}, {"label": "上海"}], "multi_select": false}], "answers": [], "created_at": 1795678100.5, "answered_at": null}}` |
-| `approval.updated` | 网页用 | 端侧 Agent 申请工作区外溢、连接器写操作要确认等，审批建了或有了结果 | 审批的决定人（Agent 的所有者，或连接器的授权人） | `approval`：`{id, kind, agent_id, owner_id, conversation_id, context_id, tool, reason, args, status, note, created_at, decided_at, …}`；`status` 是 `pending` / `approved` / `rejected` | `{"approval": {"id": "appr-77c0", "kind": "connector", "agent_id": "agent-b5b043fe", "owner_id": "user-64f8ac13", "conversation_id": "conv-fdfe42ba", "tool": "create_invoice", "reason": "…让 报销助手 用你的「财务」（create_invoice）", "status": "pending", "created_at": 1795678120.0, "decided_at": null, …}}` |
+| `question.updated` | 稳定 | Agent 提了问题，或问题已回答、作废、转给了别人 | 问题交给的那个人，和提问 Agent 的所有者 | `question`：提问对象（见“提问对象”），另有 `target_agent_name`（委托里先问委托方 Agent 时是它的名字）、`reply_to`（提问的那一轮在回答哪些消息） | `{"question": {"id": "q-3a91", "agent_id": "agent-b5b043fe", "agent_name": "报销助手", "owner_id": "user-64f8ac13", "conversation_id": "conv-fdfe42ba", "project_id": "prj-2ed74cc5", "target_user_id": "user-05730ea0", "target_agent_id": null, "target_agent_name": null, "status": "pending", "items": [{"id": "trip", "question": "报哪一次出差？", "options": [{"label": "北京"}, {"label": "上海"}], "multi_select": false}], "answers": [], "created_at": 1795678100.5, "answered_at": null}}` |
+| `approval.updated` | 网页用 | 端侧 Agent 申请工作区外溢、连接器写操作要确认等，审批建了或有了结果 | 审批的决定人（Agent 的所有者，或连接器的授权人） | `approval`：`{id, kind, agent_id, owner_id, conversation_id, context_id, reply_to, tool, reason, args, status, note, created_at, decided_at, …}`；`status` 是 `pending` / `approved` / `rejected` | `{"approval": {"id": "appr-77c0", "kind": "connector", "agent_id": "agent-b5b043fe", "owner_id": "user-64f8ac13", "conversation_id": "conv-fdfe42ba", "tool": "create_invoice", "reason": "…让 报销助手 用你的「财务」（create_invoice）", "status": "pending", "created_at": 1795678120.0, "decided_at": null, …}}` |
 | `held.updated` | 网页用 | 一条回复或交付用到了别处的资料，等所有者确认；或已经确认 / 重写 | 只有那个所有者（会话里的其他人看到的是一条 `role: event`、带 `held_id` 的 `message.added`） | `user_id`：所有者<br>`held`：`{id, kind: reply / delivery, agent_id, agent_name, project_id, project_name, conversation_id, text, sources, source_names, audience, audience_emails, status, created_at, decided_at}` | `{"user_id": "user-64f8ac13", "held": {"id": "held-1b2c", "kind": "reply", "agent_id": "agent-b5b043fe", "text": "底线是 50 万", "source_names": ["「Q」"], "audience_emails": ["bob@x.io"], "status": "pending", …}}` |
 | `proposal.updated` | 网页用 | Agent 提议新建成员、改纲要、加技能或插件，提议建了或有了结果 | 审核提议的人 | `proposal`：`{id, kind, proposer_id, conversation_id, project_id, name, description, reason, status, note, created_at, decided_at, …}` | `{"proposal": {"id": "prop-9e01", "kind": "member", "proposer_id": "agent-b5b043fe", "project_id": "prj-2ed74cc5", "name": "税务顾问", "reason": "需要查进项税", "status": "pending", …}}` |
 | `request.updated` | 网页用 | 看板上的用户任务（人交代的有交付目标的事）建了、交付了、验收了 | 下发的人和接任务的 Agent 的所有者 | `conversation_id`：在哪个对话里下发的<br>`request`：用户任务卡片 `{id, title, expected_outcome, status, summary, agent_id, requester_id, message_id, task_ids, delegations, project_id, revisions, feedback, created_at, delivered_at, finished_at, …}`；`task_ids` 只含这个用户看得到的委托。完整字段见 [task-tracking-api.md](task-tracking-api.md) 3.1 | `{"conversation_id": "conv-fdfe42ba", "request": {"id": "req-4d10", "title": "整理 11 月差旅报销", "status": "delivered", "agent_id": "agent-b5b043fe", "requester_id": "user-05730ea0", "task_ids": ["task-5f2a"], …}}` |
@@ -1048,6 +1056,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | `text` | string | 这一批新增的字（攒了约 80 毫秒，不是一个字一条） |
 | `done` | boolean | 这一段说完了：之后这段内容在过程或回复里，客户端把打字中的那段去掉 |
 | `discarded` | boolean | 这一轮失败了：打字中的那段不会成为回复，去掉 |
+| `reply_to` | string[] | 这一轮在回答哪些用户消息（同回复的 `reply_to`）：打字中的那段就是它们的回答 |
 
 `message.delta` 不进事件序列（`seq` 是 `null`，SSE 里没有 `id:` 行，不影响 `Last-Event-ID` 续接）、不落库、不能补发。断线期间的就丢了，重连后以会话详情的 `typing` 补上；一段说完以后，内容照常出现在过程（`run.progress` 的 `text` 一步）和回复（`message.added`）里，**以它们为准**。
 哪些 Agent 有逐字输出：外部平台 Agent（平台推 `delta` 的）。云侧与端侧 dsh、端侧 Claude Code、Codex 驱动现在只报整段，没有 `message.delta`，回复照常整条到。
@@ -1068,6 +1077,8 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | `conversation_id` | string | 委托链起点的对话 |
 | `project_id` | string | 所在项目 |
 | `delegator_id` / `delegatee_id` | string | 委托方 / 执行方 Agent |
+| `delegator_name` / `delegatee_name` | string? | 委托方 / 执行方 Agent 的名字（Agent 已删除时是 id） |
+| `reply_to` | string[] | 只在 `task.*` 事件和委托详情里：委托链起点上那一轮在回答哪些用户消息；看不到那个对话的人没有这个字段 |
 | `parent_task_id` | string? | 上一级委托；`null` = 直接从对话里发起 |
 | `depth` | integer | 第几层委托 |
 | `delegation` | object | `{mission, expected_outcome, authority, constraints, share}`：交代了什么 |
