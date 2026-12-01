@@ -468,12 +468,18 @@ class RemoteRuntime:
             driver = self._driver(call.platform.driver)
         except PlatformError as e:
             return RunResult(req.session_id or "", "", ok=False, error=f"TRANSPORT {e}")
-        state: dict[str, Any] = {"sid": req.session_id, "text": [], "final": None, "error": None, "tools": []}
+        state: dict[str, Any] = {"sid": req.session_id, "text": [], "block": [], "final": None, "error": None, "tools": []}
         done = threading.Event()
 
         def emit(ev: dict[str, Any]) -> None:
             if req.on_event:
                 req.on_event(ev)
+
+        def end_block() -> None:
+            """平台的 delta 是逐字的：攒成一段，到调工具、报文件、结束时才作为一条 text 报（一段话一条过程，不是一个 delta 一条）。"""
+            if state["block"]:
+                emit({"type": "text", "text": "".join(state["block"])})
+                state["block"] = []
 
         def pump() -> None:
             try:
@@ -487,9 +493,16 @@ class RemoteRuntime:
                         self.bindings.bind(req.agent_id, ev["id"], req.tools)
                         emit({"type": "session", "sessionId": ev["id"]})
                     elif t == "delta":
-                        state["text"].append(ev.get("text", ""))
-                        emit({"type": "text", "text": ev.get("text", "")})
-                    elif t == "tool":
+                        piece = str(ev.get("text", ""))
+                        state["text"].append(piece)
+                        state["block"].append(piece)
+                        emit({"type": "text_delta", "text": piece})
+                        if done.is_set():  # 停止、超时：不再往下读
+                            return
+                        continue
+                    if t in ("tool", "file", "done", "error"):
+                        end_block()
+                    if t == "tool":
                         cid = f"remote-{len(state['tools'])}"
                         state["tools"].append({"tool": ev.get("name", ""), "input": ev.get("input") or {},
                                                "status": "completed"})
@@ -515,6 +528,8 @@ class RemoteRuntime:
             except Exception as e:  # noqa: BLE001 —— 驱动里的意外一律当成这一轮失败，不让线程悄悄死掉
                 state["error"] = f"runtime error: {e!r}"
             finally:
+                if not done.is_set():
+                    end_block()
                 done.set()
 
         th = threading.Thread(target=pump, daemon=True, name="matrix-remote")

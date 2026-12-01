@@ -394,6 +394,7 @@ class Message:
     via: str | None = None               # user：经哪个插件发的（插件页面经确认发出，或插件的触发代表启用它的人发出）、哪个助理起草的
     draft_id: str | None = None          # event：助理对话里起草的一条消息（前端渲染成确认卡）
     held_id: str | None = None           # event：一条等所有者确认的输出（所有者看到确认卡，别人只看到“等确认”）
+    stream_id: str | None = None         # agent：这条回复逐字输出时的 id（message.delta 的 stream_id），没有逐字输出时为 None
     reply_to: list[str] = field(default_factory=list)  # agent / system：这一轮在回答哪些人的消息（消息 id）；
                                          # 委托交回后汇总的那一轮沿用发起委托那一轮的；定时、插件叫来看的轮次为空
     process_private: bool = False        # agent：steps / wake 只给 private_to，不按对话放开（所有者确认后才发出的回复：

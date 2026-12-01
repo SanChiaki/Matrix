@@ -1892,9 +1892,10 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
     @app.get("/api/events")
     async def events(request: Request, user: Me, since: int = 0,
                      conversation: list[str] = Query(default=[], max_length=20),
-                     until: Literal["idle"] | None = None) -> StreamingResponse:
+                     until: Literal["idle"] | None = None, deltas: bool = False) -> StreamingResponse:
         """这个用户看得到的事件（SSE）。conversation=…（可以给几个）：只推这些对话的事件，先按对话筛再按人过滤；
-        看不到的对话 404。until=idle（只能和一个 conversation 一起用）：这个对话回到 idle（或被删）就结束。"""
+        看不到的对话 404。until=idle（只能和一个 conversation 一起用）：这个对话回到 idle（或被删）就结束。
+        deltas=1：另外推逐字输出（message.delta，临时事件）：没有 id 行、不占序号、不能补发，从连上这一刻开始。"""
         convs = set(conversation)
         if until and len(convs) != 1:
             raise HTTPException(422, "until=idle 要和一个 conversation 一起用")
@@ -1906,16 +1907,30 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
             if until:
                 busy = network.status_at(cid, start, c.status) != "idle"
 
+        tstart = network.bus.last_tseq  # 临时事件不补发：只推连上之后的
+
         async def stream():
             nonlocal busy
-            seq = start
+            seq, tseq = start, tstart
             yield "retry: 2000\n\n"
             wrote = time.monotonic()
             while not network.bus.closed:
-                evs = await asyncio.to_thread(network.bus.wait, seq, 15.0)
+                if deltas:
+                    evs, temps = await asyncio.to_thread(network.bus.wait_any, seq, tseq, 15.0)
+                else:
+                    evs, temps = await asyncio.to_thread(network.bus.wait, seq, 15.0), []
                 if time.monotonic() - wrote >= 15.0:  # 别处一直有事件、这条连接却没推什么时也要保活
                     yield ": keepalive\n\n"
                     wrote = time.monotonic()
+                for t, ev in temps:  # 逐字输出：没有 id 行（不影响 Last-Event-ID 续接），seq 为 null
+                    tseq = t
+                    if convs and network.event_conversation(ev.data) not in convs:
+                        continue
+                    data = network.event_view(ev.type, ev.data, user.id)
+                    if data is not None:
+                        out = {"seq": None, "type": ev.type, "ts": ev.ts, "data": data}
+                        yield f"data: {json.dumps(out, ensure_ascii=False)}\n\n"
+                        wrote = time.monotonic()
                 for ev in evs:
                     seq = ev.seq
                     cid = network.event_conversation(ev.data) if convs else None

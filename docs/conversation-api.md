@@ -102,6 +102,7 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 | `running` | string[] | 这一刻正在跑的 Agent id |
 | `live` | object | `{Agent id: 过程条目[]}`：正在跑的 Agent 这一轮到目前为止的过程；只含这个用户看得到过程的那些（见 2.5） |
 | `stoppable` | string[] | `running` 里这个用户能终止的：只有 Agent 的所有者，公共 Agent 是这一轮的调用方 |
+| `typing` | object | `{Agent id: {stream_id, text}}`：正在逐字输出、还没说完的那一段；同 `live` 的可见性 |
 | `questions` | 提问对象[] | 这个会话里等**这个用户**回答的提问；每项另有 `can_answer` |
 | `tasks` | object[] | 这个会话里发起的委托：只含这个用户是委托两端所有者的那些 |
 | `senders` | object | `{用户 id: 邮箱}`：消息里出现过的发送人 |
@@ -122,6 +123,7 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 | `wake` | string[] | `agent`：唤醒这一轮的原因，如 `合同审核 交付了 task-…`；看不到过程时是 `[]` |
 | `task_ids` | string[] | `agent`：这一轮发起的委托；只含这个用户看得到的 |
 | `answers` | string? | `user`：这条消息回答了哪个提问 |
+| `stream_id` | string? | `agent`：这条回复逐字输出时的 id（`message.delta` 的 `stream_id`）；没有逐字输出时为 `null` |
 | `reply_to` | string[] | `agent` / `system`：这一轮在回答哪些人的消息（用户消息的 id），见下 |
 | `ts` | number | 时间 |
 
@@ -212,6 +214,7 @@ data: {"seq": 1043, "type": "message.added", "ts": 1795677861.02, "data": {...}}
 | `run.progress` | `context`（`seat` / `task`）、`context_id`、`agent_id`、`conversation_id`、`step` | Agent 跑了一步；`context: seat` 时 `context_id` 是 `<conv_id>/<agent_id>` | 看得到过程的人（2.5） |
 | `question.updated` | `question`（提问对象） | 有问题等这个人回答，或问题已回答、作废 | 问题交给的人、提问 Agent 的所有者 |
 | `task.created` / `task.updated` | `task`（委托摘要） | 会话里发起的委托建了、换了状态 | 委托两端的所有者 |
+| `message.delta` | `context`、`context_id`、`agent_id`、`conversation_id`、`stream_id`、`offset`、`text`、`done`、`discarded` | Agent 逐字输出（要 `deltas=1` 才推；**临时事件**：`seq` 为 `null`、没有 `id:` 行、不能补发） | 同 `run.progress` |
 
 `run.progress` 的 `step` 比消息里的过程条目多一种：
 
@@ -497,6 +500,34 @@ sequenceDiagram
 
 - 有 Agent 在跑或还有进行中的委托时不能归档（409）。
 - 只能删除已归档的会话；恢复用 `PATCH {archived: false}`。
+
+### 4.9 打字机效果（逐字输出）
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as 业务系统
+    participant M as Matrix
+    participant A as Agent
+    B->>M: POST /api/conversations/{conv_id}/messages {text}
+    M-->>B: 200 消息（seq）
+    B->>M: GET /api/events?conversation={conv_id}&since={seq}&until=idle&deltas=1
+    A->>M: 逐字输出
+    M-->>B: message.delta（stream_id = st-1，offset = 0，text = "打车费"）
+    M-->>B: message.delta（stream_id = st-1，offset = 3，text = "凭发票和"）
+    Note over B: 按 stream_id 拼起来显示，offset 对不上就重取会话详情的 typing
+    A->>M: 这一段说完
+    M-->>B: message.delta（done = true）
+    M-->>B: run.progress（step.kind = text：整段）
+    M-->>B: message.added（role = agent，stream_id = st-1）
+    Note over B: 用正式消息换掉打字中的那段
+    M-->>B: conversation.updated（status = idle），关流
+```
+
+- `message.delta` 是**临时事件**：没有 `id:` 行、`seq` 是 `null`，不能补发；断线期间的丢了就丢了，以会话详情的 `typing`、之后的过程与回复为准。
+- 一轮里 Agent 可能说好几段（中途的话、调工具、最后的回答），每段一个 `stream_id`。只有最后一段会成为回复，回复的 `stream_id` 指向它；前面几段说完后出现在过程里。
+- 这一轮失败时，最后一条 `message.delta` 的 `discarded` 是 `true`：把打字中的那段去掉。
+- 现在只有外部平台 Agent（平台推 `delta` 的）有逐字输出；dsh、Claude Code、Codex 只报整段，没有 `message.delta`，回复照常整条到。
 
 ## 五、接口详述
 
@@ -849,6 +880,7 @@ curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/resume $AUTH -H "Content-Ty
 | `since` | integer | 否（`0`：从服务还留着的最早一条补起） | 从这个序号之后推。取发消息、会话详情、`GET /api/network` 返回的 `seq` |
 | `conversation` | string，可以给多个，≤20 | 否（不给 = 这个用户的全部事件） | 只推这些会话的事件：消息、状态、会话里 Agent 的过程、这些会话发出的委托与提问 |
 | `until` | `idle` | 否 | 只能和**一个** `conversation` 一起用：这个会话做完（回到 `idle`）或被删时，推完那条就关流 |
+| `deltas` | boolean | 否（`false`） | `true`：另外推逐字输出 `message.delta`（打字机效果，见 4.9） |
 
 **请求头**：标准的 `Last-Event-ID`（断线重连时带最后收到的 `id`），有它时优先于 `since`。
 
