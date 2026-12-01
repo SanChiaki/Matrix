@@ -3,7 +3,7 @@
 > 入口见 [AGENTS.md](../../AGENTS.md)。需求 #63，不变量见 [invariants.md](invariants.md) 第 25 条（也涉及 10、13、21）。
 > 接企业内部 IM（写驱动、本地测、上线、真机验收）见 [im-driver-authoring.md](../im-driver-authoring.md)，样板驱动包在 `examples/im-driver/`。
 
-人在 IM 里和一个机器人单聊，就是在和自己的助理说话：消息进他的**助理对话**，回复回到 IM。第一版只做单聊助理；
+人在 IM 里和一个机器人单聊，就是在和自己的助理说话：消息进他的**助理对话**（和助理的私聊主会话；网页上另开的助理会话不进 IM，那里的回复、起草也不推过来），回复回到 IM。第一版只做单聊助理；
 群里 @ 机器人只回一句“请私聊”。参照 OpenAI dots 的“只有所有者能指挥”与“各渠道历史分开”
 （research: openai-dots#who-can-direct、research: openai-dots#channels-identity）；对外用标明是 Agent 的机器人身份
 （research: always-on-personal-agents#matrix-takeaways）。企业微信的接口事实见 research: wecom-aibot#long-connection。

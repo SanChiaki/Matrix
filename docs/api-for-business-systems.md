@@ -610,7 +610,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AUTH -H "Content-Type: applica
 | 请求体 | 返回 |
 |---|---|
 | `{"agent_id": …}` | 这个用户和这个 Agent 的私聊**主会话**：没有就建，重复调返回同一个 |
-| `{"agent_id": …, "new": true}` | 另开一个私聊会话（还没有主会话时，这一次建的是主会话） |
+| `{"agent_id": …, "new": true}` | 另开一个私聊会话（还没有主会话时先建好主会话，再另开）。已经有一个还没发过消息、没归档的另开会话时返回那一个，不新建 |
 | `{"project_id": …}` | 这个项目的群聊（每个项目一个，重复调返回同一个） |
 
 **请求体**
@@ -619,7 +619,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AUTH -H "Content-Type: applica
 |---|---|---|---|
 | `agent_id` | string | 和 `project_id` 二选一 | 和哪个 Agent 私聊：这个用户自己维护的（所有者或维护人），或公共 Agent |
 | `new` | boolean | 否（`false`） | 只对 `agent_id` 有效：`true` 另开一个私聊会话 |
-| `title` | string，≤120 | 否 | 只对另开的私聊会话有效：标题；不给时先是 `"新会话"`，发第一条消息后按内容自动起。主会话的标题是 Agent 的名字 |
+| `title` | string，≤120 | 否 | 只对另开的私聊会话有效：标题（返回已有的空会话时也改成它）；不给时先是 `"新会话"`，发第一条消息后按内容自动起。主会话的标题是 Agent 的名字 |
 | `project_id` | string | 和 `agent_id` 二选一 | 取这个项目的群聊（项目里的人才能取） |
 
 **主会话与另开的会话**
@@ -629,7 +629,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AUTH -H "Content-Type: applica
 | 有几个 | 每个（用户, Agent）一个 | 任意多个 |
 | 聊天记录、模型会话、工作目录 | 各自独立 | 各自独立 |
 | Agent 的长期记忆（私有目录） | 共用 | 共用 |
-| 和助理的：`GET /api/me` 的 `home_id`、定时、早报、IM 里的单聊 | 落在这里 | 不落在这里（照样是助理对话：看得到各项目的进展、能起草） |
+| 和助理的：`GET /api/me` 的 `home_id`、定时、早报、IM 里的单聊 | 落在这里 | 不落在这里（照样是助理对话：看得到各项目的进展、能起草；回复、起草不推到 IM） |
 | 改名、归档、删除 | 不能（可以清空聊天记录） | 能：`PATCH /api/sessions/{conv_id}`、归档后 `DELETE /api/conversations/{conv_id}` |
 
 **返回** 200：会话对象（`kind: "dm"`，`project_id: null`；群聊是 `kind: "project"`）。
@@ -639,7 +639,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AUTH -H "Content-Type: applica
 | 状态码 | `detail` | 情况 |
 |---|---|---|
 | 404 | `unknown agent …` | 看不到这个 Agent，或它是别人的个人 Agent（只能在共享项目里协作，不能私聊） |
-| 409 | `… 未开放私聊` | Agent 关了私聊（`chat_enabled: false`） |
+| 409 | `… 未开放私聊` | Agent 关了私聊（`chat_enabled: false`）：主会话、另开的会话都开不了 |
 | 409 | `群聊需要 project_id，私聊需要 agent_id` | 两个都没给 |
 
 ```bash

@@ -26,29 +26,42 @@ def test_new_session_is_separate_and_primary_stays(tmp_path: Path):
     main = net.direct_chat(a.id, actor=alice)
     assert main.primary and net.direct_chat(a.id, actor=alice).id == main.id
     s1 = net.direct_chat(a.id, actor=alice, new=True)
+    assert net.direct_chat(a.id, actor=alice, new=True).id == s1.id          # 还没发过消息：不堆空会话
+    net.send_message(s1.id, "帮我整理一下差旅报销的规则", background=False, actor=alice)
     s2 = net.direct_chat(a.id, actor=alice, new=True, title="周报")
     assert not s1.primary and not s2.primary and len({main.id, s1.id, s2.id}) == 3
-    assert s1.title == DEFAULT_SESSION_TITLE and s2.title == "周报"
+    assert s2.title == "周报"
     assert net.direct_chat(a.id, actor=alice).id == main.id                   # 不带 new：还是主会话
-    net.send_message(s1.id, "帮我整理一下差旅报销的规则", background=False, actor=alice)
     net.send_message(main.id, "你好", background=False, actor=alice)
     assert s1.title != DEFAULT_SESSION_TITLE and "差旅" in s1.title            # 按第一条消息起标题
     assert main.title == a.name                                               # 主会话不改名
     assert all(m.text != "你好" for m in s1.messages)                          # 记录分开
     with net._lock:
         assert main.seats[a.id].workdir != s1.seats[a.id].workdir             # 工作目录分开
-        assert main.seats[a.id].dsh_session_id != s1.seats[a.id].dsh_session_id or main.seats[a.id].dsh_session_id is None
+    ctx = {c.context_id: c.session_id for c in net.runtime.calls}            # 模型会话分开：各自的执行上下文、各自的会话
+    assert f"{main.id}/{a.id}" in ctx and f"{s1.id}/{a.id}" in ctx
+    assert ctx[f"{main.id}/{a.id}"] != ctx[f"{s1.id}/{a.id}"]
     # 别人看不到
     with pytest.raises(NetworkError, match="unknown conversation"):
         net.conversation_detail(s1.id, bob)
 
 
 def test_session_without_primary_creates_primary_first(tmp_path: Path):
-    """还没有主会话时 new=True 先建主会话（之后的 new 才是另开的会话）。"""
+    """还没有主会话时 new=True 先建好主会话，再另开一个（带上要的标题）。"""
     net, alice, bob, a = _net(tmp_path)
-    first = net.direct_chat(a.id, actor=alice, new=True)
-    assert first.primary
-    assert not net.direct_chat(a.id, actor=alice, new=True).primary
+    first = net.direct_chat(a.id, actor=alice, new=True, title="合同审阅")
+    assert not first.primary and first.title == "合同审阅"
+    with net._lock:
+        assert net._dm_of(a.id, alice) is not None and net._dm_of(a.id, alice).id != first.id
+
+
+def test_no_new_session_when_chat_is_off(tmp_path: Path):
+    """Agent 关了私聊：不能另开会话（不等到发第一条才报错）。"""
+    net, alice, bob, a = _net(tmp_path)
+    net.direct_chat(a.id, actor=alice)
+    a.chat_enabled = False
+    with pytest.raises(NetworkError, match="未开放私聊"):
+        net.direct_chat(a.id, actor=alice, new=True)
 
 
 def test_home_schedules_stay_on_primary(tmp_path: Path):
@@ -99,21 +112,20 @@ def test_cannot_restore_when_agent_no_longer_chats(tmp_path: Path):
 
 
 def test_migration_marks_primary_and_keeps_extra_sessions(tmp_path: Path):
-    """旧数据（没有主会话标记）：每个（用户, Agent）剩下的那个私聊标成主会话；之后另开的会话重启后照常保留；
-    主会话没了（归档）时把最近活跃的那个升为主会话。"""
+    """有主会话时另开的会话重启后照常保留；没有主会话标记的旧数据：最近活跃的那个成为主会话，其余照旧归档为只读。"""
     net, alice, bob, a = _net(tmp_path)
     main = net.direct_chat(a.id, actor=alice)
     s = net.direct_chat(a.id, actor=alice, new=True)
-    main.primary = False                                                      # 模拟旧数据
     net.store.save()
     st = Store(tmp_path)
-    prim = [c for c in st.conversations.values() if c.kind == "dm" and c.primary and not c.archived]
-    assert len(prim) == 1 and not st.conversations[s.id].archived            # 另开的会话没被归档
-    st.conversations[prim[0].id].archived = True
+    assert st.conversations[main.id].primary and not st.conversations[s.id].archived
+    for c in st.conversations.values():                                       # 模拟旧数据：没有主会话标记，两个都活着
+        c.primary = False
+    st.conversations[main.id].updated_at = st.conversations[s.id].updated_at + 10
     st.save()
     st2 = Store(tmp_path)
-    live = [c for c in st2.conversations.values() if c.kind == "dm" and not c.archived]
-    assert [c.primary for c in live] == [True]
+    assert st2.conversations[main.id].primary and not st2.conversations[main.id].archived
+    assert st2.conversations[s.id].archived and not st2.conversations[s.id].primary
 
 
 def test_http_new_session(tmp_path: Path):

@@ -444,3 +444,23 @@ def test_the_driver_template_works_through_the_bridge(make, monkeypatch):
         assert home_texts(net, alice) == ["你好"]
     finally:
         srv.close()
+
+
+def test_only_the_primary_assistant_session_reaches_the_im(make):
+    """不变量 25：和助理另开的私聊会话是网页上的：那里的回复、起草都不推到 IM；主会话照常推。"""
+    from matrix.engine import new_id
+    from matrix.models import Message
+
+    net, b = make()
+    alice, = users(net, "alice@x.io")
+    drv, _ = personal(net, b, alice)
+    helper = net.assistant_of(alice)
+    extra = net.direct_chat(helper.id, actor=alice, new=True)
+    assert not extra.primary and net.conversation_detail(extra.id, alice)["is_home"]
+    before = list(drv.sent)
+    net._append(extra, Message(id=new_id("msg"), role="agent", agent_id=helper.id, text="另开会话里的提醒"))
+    b.flush()
+    assert drv.sent == before
+    net._append(net.home_of(alice), Message(id=new_id("msg"), role="agent", agent_id=helper.id, text="主会话里的提醒"))
+    b.flush()
+    assert "主会话里的提醒" in drv.texts("push")

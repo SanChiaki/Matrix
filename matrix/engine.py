@@ -4831,21 +4831,34 @@ class Network:
         return conv
 
     def direct_chat(self, agent_id: str, actor: str | None = None, new: bool = False, title: str = "") -> Conversation:
-        """当前用户和一个 Agent 的私聊主会话：第一次打开时创建。new=True：另开一个私聊会话（主会话没有就先建主会话）：
-        记录、模型会话、工作目录都和别的会话隔离，长期记忆在 Agent 的私有目录里；标题先是“新会话”，发第一条消息后按内容起。"""
+        """当前用户和一个 Agent 的私聊主会话：第一次打开时创建。new=True：另开一个私聊会话（主会话没有时先建好主会话，
+        再另开）：记录、模型会话、工作目录都和别的会话隔离，长期记忆在 Agent 的私有目录里；标题先是“新会话”，
+        发第一条消息后按内容起。已经有一个还没发过消息、没归档的另开会话时返回那一个（同项目会话），不堆空会话。"""
+        changed: list[Conversation] = []
         with self._lock:
             a = self.callable_agent(agent_id, actor)
-            created = self._dm_of(a.id, actor) is None
-            conv = self._ensure_dm(a, actor)
-            if not created and new:
-                conv = Conversation(id=new_id("conv"), kind="dm", project_id=None, agent_id=a.id,
-                                    title=title.strip()[:120] or DEFAULT_SESSION_TITLE, owner_id=actor)
-                self.store.conversations[conv.id] = conv
-                created = True
-            if created:
+            if not a.chat_enabled:
+                raise NetworkError(f"{a.name} 未开放私聊")
+            if self._dm_of(a.id, actor) is None:
+                changed.append(self._ensure_dm(a, actor))
+            conv = self._dm_of(a.id, actor)
+            if new:
+                empty = next((c for c in self.store.conversations.values() if c.kind == "dm" and not c.primary
+                              and c.agent_id == a.id and c.owner_id == actor and not c.archived and not c.messages), None)
+                if empty is not None:
+                    conv = empty
+                    if title.strip():
+                        empty.title = title.strip()[:120]
+                        changed.append(empty)
+                else:
+                    conv = Conversation(id=new_id("conv"), kind="dm", project_id=None, agent_id=a.id,
+                                        title=title.strip()[:120] or DEFAULT_SESSION_TITLE, owner_id=actor)
+                    self.store.conversations[conv.id] = conv
+                    changed.append(conv)
+            if changed:
                 self.store.save()
-        if created:
-            self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+        for c in changed:
+            self.bus.emit("conversation.updated", conversation=c.to_dict(full=False))
         return conv
 
     def create_conversation(self, project_id: str | None = None, agent_id: str | None = None,
