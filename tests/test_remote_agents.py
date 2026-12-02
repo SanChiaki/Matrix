@@ -559,7 +559,12 @@ def test_platform_agent_reads_matrix_files_on_demand(env: Env):
     other = net.create_agent("O", "o", [], [], actor=maya)
     g = net.create_project("P", "", [a.id, other.id], actor=maya)
     chat = net.project_chat(g.id, actor=maya)
+    probe = ExecContext(kind="seat", id=f"{chat.id}/{a.id}", agent_id=a.id, conversation_id=chat.id, project_id=g.id,
+                        authority=[], constraints=[], depth=0, chain=[a.id], remote=True)
+    assert "read_matrix_file" not in net._file_tools(probe, a)                  # 基础接入：调不到 Matrix 的工具
+    env.connect_mcp(a.id, maya)
     net.publish_file(g.id, "设计/方案.md", ("第一段。" * 6000).encode(), actor=maya)
+    net.publish_file(g.id, "明细.csv", "姓名,金额\n张三,120\n".encode("gbk"), actor=maya)
     net.publish_file(g.id, "机密/薪资.md", b"x", actor=maya)
     net.publish_file(g.id, "图.png", b"\x89PNG\r\n\x1a\n\x00\x00", actor=maya)
     g.file_access = {"机密": {"agents": [other.id]}}
@@ -574,6 +579,10 @@ def test_platform_agent_reads_matrix_files_on_demand(env: Env):
         assert not bad and "第一段。" in text and "offset=20000" in text          # 长的分页
         text, bad = read(ref="project/设计/方案.md", offset=20000)
         assert not bad and "共 24000 个" in text and "接着读" not in text
+        text, bad = read(ref="project/设计/方案.md", offset=24000)
+        assert bad and "已经读到末尾" in text
+        text, bad = read(ref="project/明细.csv")
+        assert not bad and "张三,120" in text                                      # GBK 也读得出
         text, bad = read(ref="project/机密/薪资.md")
         assert bad and "看不到" in text                                         # 可见范围外的
         text, bad = read(ref="project/图.png")
@@ -591,6 +600,13 @@ def test_platform_agent_reads_matrix_files_on_demand(env: Env):
         t.status = TaskStatus.IN_REVIEW
         text, bad = read(ref=f"deliveries/{t.id}/out/报告.md")
         assert not bad and "结论：可以报" in text
+        with net._lock:                                                         # 交付时拷给委托方的那份优先：就是交付的内容
+            net._seat(chat, a.id)
+            copy = net._delivery_dir(t)
+        (copy / "out").mkdir(parents=True)
+        (copy / "out" / "报告.md").write_text("交付时的版本", encoding="utf-8")
+        text, bad = read(ref=f"deliveries/{t.id}/out/报告.md")
+        assert not bad and "交付时的版本" in text
         text, bad = read(ref=f"deliveries/{t.id}/out/没列出的.md")
         assert bad
         t.delegator_id = other.id                                               # 不是它发起的
@@ -624,4 +640,19 @@ def test_platform_prompts_point_to_read_matrix_file():
     assert "deliveries/task-p1/out/报告.md" in remote_text and "read_matrix_file" in remote_text
     assert "已拷进你工作目录" not in remote_text and "已拷进你工作目录" in format_delivery(t, "B")
     assert "read_matrix_file" in format_remote_files([], read=True)
+    from matrix.engine import _as_text
+    noise = bytes((i * 37 + 11) % 255 + 1 for i in range(4000))                 # 没有 NUL 的二进制：不当文本
+    assert _as_text(noise) is None and _as_text("中文".encode("gbk")) == "中文" and _as_text(b"\xef\xbb\xbfok") == "ok"
     assert "read_matrix_file" not in format_remote_files([])
+
+
+def test_staging_is_allowed_when_the_round_can_publish(env: Env, monkeypatch: pytest.MonkeyPatch):
+    """暂存要这一轮用得上：有 send_file、delegate 或 publish_file 才收，都没有 403。"""
+    net = env.net
+    ctx = object()
+    monkeypatch.setattr(net, "_remote_round", lambda key, sid: (ctx, ["publish_file", "list_members"]))
+    assert net.remote_staging_round("k", "s") is ctx
+    monkeypatch.setattr(net, "_remote_round", lambda key, sid: (ctx, ["list_members"]))
+    with pytest.raises(StagingRefused) as e:
+        net.remote_staging_round("k", "s")
+    assert e.value.status == 403 and "publish_file" in str(e.value)

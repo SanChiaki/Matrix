@@ -71,7 +71,7 @@
       信息流检查（不变量 22）、资料的可见范围（不变量 26）、同名覆盖）。`file_id` 也可以是之前几轮暂存后发出去的 file_id，
       或这一轮拿得到的附件的 sha256（提示词“文件”一节列出的）——人发来的附件、别的 Agent 发来的文件都能直接进资料。
       外部平台 Agent 给 `path` 一律报错并提示先暂存：它的工作目录在平台上，Matrix 读不到。
-  - **读 Matrix 这边的文本文件**：`read_matrix_file(ref)`，`ref` 是 `project/<路径>`（项目资料）、`deliveries/<task_id>/<路径>`
+  - **读 Matrix 这边的文本文件**（完整接入才有）：`read_matrix_file(ref)`，`ref` 是 `project/<路径>`（项目资料）、`deliveries/<task_id>/<路径>`
     （它委托出去、已经交付的产物）或附件的 sha256；内容作为工具结果返回，按需读，不随请求推送（[files-across-platforms.md](files-across-platforms.md) 第 6.5 节）。
     交付通知给外部平台委托方时按 `deliveries/<task_id>/<路径>` 列出产物，不说“已拷进你的工作目录”。
   - **取**：`GET /mcp/remote/files/<sha256>`，只给这一轮本来拿得到的，口径同云侧挂进工作目录 `attachments/` 的（`_attachments_for`）：

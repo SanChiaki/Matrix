@@ -740,7 +740,7 @@ def format_remote_files(items: list[dict[str, Any]], handed: dict[str, str] | No
         lines += [f"  - {a.get('name', '')}（{a.get('mime', '')}，{_size(int(a.get('size', 0)))}）："
                   f"`GET /mcp/remote/files/{a['sha']}`" for a in pulled]
     if read:
-        lines.append(f"- 上面“项目档案”里列出的文件、委托交付的产物也都在 Matrix 这边，不在你的平台上：要看内容时用 "
+        lines.append(f"- 项目档案里的文件（在项目里时，提示词“项目档案”里列出的）、委托交付的产物也都在 Matrix 这边，不在你的平台上：要看内容时用 "
                      f"`{MCP_PREFIX}read_matrix_file`（`project/<路径>`、`deliveries/<task_id>/<路径>` 或附件的 sha256）读，"
                      "用到哪个读哪个。")
     if export:

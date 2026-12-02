@@ -6088,7 +6088,7 @@ class Network:
                     continue
                 name = self._name(t.delegatee_id)
                 if kind == "delivered" and t.status == TaskStatus.IN_REVIEW:
-                    blocks.append(format_delivery(t, name, remote=bool(ctx.remote)))
+                    blocks.append(format_delivery(t, name, remote=bool(ctx.remote) and "read_matrix_file" in ctx.tools))
                     ctx.wake.append(t.id)
                     ctx.wake_rev[t.id] = t.revisions
                     wake.append(f"{name} 交付了 {t.id}")
@@ -9551,24 +9551,27 @@ class Network:
         got = self._matrix_file(ctx, ref)
         if isinstance(got, str):
             return got, True
-        name, data, attachment = got
-        if len(data) > READ_MAX_BYTES:
-            return f"{name} 太大（{len(data) // 1_000_000} MB），不能直接读" + (
+        name, path, attachment = got
+        size = path.stat().st_size
+        if size > READ_MAX_BYTES:  # 先看大小再读：项目资料可以有 100 MB
+            return f"{name} 太大（约 {max(1, size // 1_000_000)} MB），不能直接读" + (
                 "：用 export_file 交给你的平台再处理" if attachment and "export_file" in ctx.tools else ""), True
-        text = _as_text(data)
+        text = _as_text(path.read_bytes())
         if text is None:
             how = ("用 export_file（写它的 sha256）交给你的平台，用平台上的工具处理" if attachment and "export_file" in ctx.tools
                    else "让平台带请求头 GET /mcp/remote/files/<sha256> 取" if attachment
                    else "人可以在 Matrix 里下载；要你处理，请人把它作为附件发给你")
             return f"{name} 不是文本文件，不能直接读：{how}", True
+        if text and offset >= len(text):
+            return f"{name} 已经读到末尾：一共 {len(text)} 个字符（offset 从 0 开始）", True
         chunk = text[offset:offset + limit]
         more = offset + len(chunk) < len(text)
         head = f"{name}（第 {offset + 1}–{offset + len(chunk)} 个字符，共 {len(text)} 个）" if text else f"{name}（空文件）"
         tail = f"\n\n（没读完：read_matrix_file(ref={ref!r}, offset={offset + len(chunk)}) 接着读）" if more else ""
         return f"{head}\n\n{chunk}{tail}", False
 
-    def _matrix_file(self, ctx: ExecContext, ref: str) -> tuple[str, bytes, bool] | str:
-        """（文件名, 内容, 是不是附件）或错误说明。三种 ref，可见范围同云侧拷进工作目录的那些：
+    def _matrix_file(self, ctx: ExecContext, ref: str) -> tuple[str, Path, bool] | str:
+        """（文件名, 本机文件, 是不是附件）或错误说明（只定位，不读：大小由调用方先看）。三种 ref，可见范围同云侧拷进工作目录的那些：
         project/<路径>：这个 Agent 看得到的项目资料（不变量 26）；deliveries/<task_id>/<路径>：它发起、已经交付的委托的产物
         （只给直接委托方，交付要确认的确认之后才算交付，不变量 22）；附件的 sha256：这一轮拿得到的附件（_round_file）。"""
         if ref.startswith(f"{PROJECT_FILES}/"):
@@ -9578,7 +9581,7 @@ class Network:
                 f = dict(self._visible_files(g, ctx.agent_id)).get(rel) if g is not None else None
             if f is None or not f.is_file():
                 return f"项目资料里没有 {rel}（或你看不到）：写提示词“项目档案”里列出的路径，如 {PROJECT_FILES}/设计/方案.md"
-            return f.name, f.read_bytes(), False
+            return f.name, f, False
         if ref.startswith(f"{DELIVERIES}/"):
             task_id, _, rel = ref.removeprefix(f"{DELIVERIES}/").partition("/")
             with self._lock:
@@ -9588,25 +9591,29 @@ class Network:
                     else t.parent_task_id is None and t.conversation_id == ctx.conversation_id)
                 ok = mine and t.status in (TaskStatus.IN_REVIEW, TaskStatus.COMPLETED) and rel in ((t.result or {}).get("files") or [])
                 ckpt = {f["path"]: f["sha"] for f in (t.result or {}).get("files_ckpt") or []} if ok else {}
+                copy = self._delivery_dir(t) if ok else None
             if not ok:
                 return (f"没有 {ref}：只认你发起、已经交付的委托在交付通知里列出的产物（{DELIVERIES}/<task_id>/<路径>）")
-            unit = f"task:{task_id}"
+            # 先读交付时拷给委托方的那份：就是交付的内容，执行者的目录、检查点之后被清理或改动都不影响
+            f = workdir.resolve(copy, rel) if copy is not None else None
+            if f is not None and f.is_file():
+                return f.name, f, False
             if rel in ckpt or self._ckpt_unit("task", task_id) is not None:
-                ck = self.checkpoints.load(unit)
-                sha = ckpt.get(rel) or next((f["sha"] for f in (ck.files if ck else []) if f["path"] == rel), None)
+                ck = self.checkpoints.load(f"task:{task_id}")
+                sha = ckpt.get(rel) or next((x["sha"] for x in (ck.files if ck else []) if x["path"] == rel), None)
                 if sha is None or not self.content.has(sha):
                     return f"{ref} 取不到了（超过检查点上限，或已经清理）"
-                return Path(rel).name, self.content.path(sha).read_bytes(), False
+                return Path(rel).name, self.content.path(sha), False
             f = workdir.resolve(self.store.task_dir(task_id), rel)
             if f is None or not f.is_file():
                 return f"{ref} 取不到了（执行者的目录已经清理）"
-            return f.name, f.read_bytes(), False
+            return f.name, f, False
         found = self._round_file(ctx, ref) if re.fullmatch(r"[0-9a-fA-F]{64}", ref) else None
         if found is None:
             return (f"找不到 {ref or '（空）'}：写 {PROJECT_FILES}/<路径>（项目资料）、{DELIVERIES}/<task_id>/<路径>（委托交付的产物），"
                     "或附件的 sha256（提示词“文件”一节列出的）")
         f, meta = found
-        return str(meta.get("name") or f.name), f.read_bytes(), True
+        return str(meta.get("name") or f.name), f, True
 
     def _platform_driver(self, spec: remote.PlatformSpec) -> Any:
         try:
@@ -9625,7 +9632,7 @@ class Network:
         if spec is not None and spec.files_export and \
                 (spec.files_export == "url" or remote.files_supported(self._platform_driver(spec), "upload")):
             out.append("export_file")
-        if agent.remote:
+        if agent.remote and agent.remote.get("key_sha"):  # 完整接入（签了 MCP 密钥）才调得到 Matrix 的工具
             out.append("read_matrix_file")
         return out
 
@@ -11118,13 +11125,20 @@ STATUS_LOG = 32  # 每个对话记下的最近几次状态变化（事件流 unt
 
 
 def _as_text(data: bytes) -> str | None:
-    """文本文件的内容（UTF-8，带不带 BOM 都行）；二进制文件（有 NUL、不是 UTF-8）返回 None。"""
+    """文本文件的内容：UTF-8（带不带 BOM 都行），不是再试 GB18030（中文 Windows 上 Excel 导出的 CSV 常是 GBK）；
+    二进制文件（有 NUL、两种都解不开）返回 None。"""
     if b"\x00" in data[:8192]:
         return None
-    try:
-        return data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return None
+    for enc in ("utf-8-sig", "gb18030"):
+        try:
+            text = data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+        sample = text[:8192]
+        ctrl = sum(1 for ch in sample if ord(ch) < 32 and ch not in "\t\n\r\f")
+        if enc == "utf-8-sig" or ctrl <= len(sample) // 100:  # GB18030 几乎什么字节都解得开：控制字符多的当二进制
+            return text
+    return None
 
 
 def _step(ev: dict[str, Any]) -> dict[str, Any] | None:
