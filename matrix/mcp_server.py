@@ -140,6 +140,23 @@ TOOLS = [
         },
     },
     {
+        "name": "read_matrix_file",
+        "description": ("外部平台 Agent 用：读 Matrix 这边的一个文本文件（你的工作目录在平台上，这些文件不在那里）。"
+                        "内容作为结果返回，用到时再读；不是文本的（PDF、图片、表格）读不了。"),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string",
+                        "description": ("哪个文件：project/<路径>（项目档案里的资料）、deliveries/<task_id>/<路径>"
+                                        "（你委托出去、已经交付的产物，交付通知里列出的），或附件的 sha256")},
+                "offset": {"type": "integer", "description": "可选：从第几个字符开始读（默认 0；没读完时结果里写了接着读的 offset）"},
+                "limit": {"type": "integer", "description": "可选：最多读多少个字符（默认、最多 20000）"},
+            },
+            "required": ["ref"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "export_file",
         "description": ("外部平台 Agent 用：把这一轮拿得到的一个文件按你所在平台的方式交给你，"
                         "返回一条短期下载链接或平台的 file_id，给你平台上的工具读。只在这一轮有效。"),
@@ -234,9 +251,11 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "工作目录里的相对路径；是目录时打成一个 zip 发布"},
+                "file_id": {"type": "string",
+                            "description": ("代替 path（外部平台 Agent 用）：这一轮暂存的文件（/mcp/remote/files 或 fetch_file 返回的 "
+                                            "file_id，stg_ 开头），或这一轮拿得到的附件的 sha256")},
                 "name": {"type": "string", "description": "可选：在档案里的文件名，可以带目录，如 设计/方案.md"},
             },
-            "required": ["path"],
             "additionalProperties": False,
         },
     },

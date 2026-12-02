@@ -451,6 +451,7 @@ def test_two_platform_agents_pass_files_in_chat_and_along_a_delegation(env: Env)
     assert [x["name"] for x in t.attachments] == ["报销助手汇总.md"]
     assert [x["name"] for x in t.sent_files] == ["差旅助手汇总.md"] and not t.pending_files
     assert t.result["sent_files"] == ["差旅助手汇总.md"]
+    assert "外部平台" in t.result.get("files_note", "") and t.result.get("files") == []   # 没有本机产物可拷：说清去向
     got = env.demo.downloads[n:]
     assert ("travel", 200, report("expense")) in got and ("expense", 200, report("travel")) in got
     # 人在任务详情里下载得到交回的文件；任务里发的不进群聊
@@ -503,3 +504,155 @@ def test_platform_deltas_stream_and_become_one_step(env: Env):
     assert ds and "".join(d["text"] for d in ds) == "处理中" and ds[-1]["done"]
     reply = dm.messages[-1]
     assert [s["text"] for s in reply.steps if s["kind"] == "text"] == ["处理中"]
+
+
+def test_platform_agent_publishes_staged_files_to_the_project(env: Env):
+    """外部平台 Agent 的文件在平台上：publish_file 认 file_id（这一轮暂存的、之前发出去的、拿得到的附件的 sha256），
+    发布进项目档案；给 path 时提示先暂存；会话读过越界的来源时不放行（不变量 22，同 send_file）；
+    工作目录面板不列本机的空目录。"""
+    net = env.net
+    maya, = users(net, "maya@x.io")
+    a = net.add_remote_agent("demo", "expense", API_KEY, actor=maya)
+    g = net.create_project("P", "", [a.id], actor=maya)
+    chat = net.project_chat(g.id, actor=maya)
+    ctx = ExecContext(kind="seat", id=f"{chat.id}/{a.id}", agent_id=a.id, conversation_id=chat.id, project_id=g.id,
+                      authority=[], constraints=[], depth=0, chain=[a.id], remote=True)
+    assert "publish_file" in ctx.tools
+    net._contexts["tok-pub"] = ctx
+    try:
+        staged = net.stage_remote_file(ctx, "方案.pdf", b"%PDF-1.7 demo")
+        text, bad = net.handle_tool("tok-pub", "publish_file", {"file_id": staged["file_id"], "name": "设计/方案.pdf"})
+        assert not bad and "设计/方案.pdf" in text
+        assert net.project_file(g.id, "设计/方案.pdf", actor=maya).read_bytes() == b"%PDF-1.7 demo"
+        text, bad = net.handle_tool("tok-pub", "publish_file", {"path": "方案.pdf"})
+        assert bad and "/mcp/remote/files" in text                              # path 读不到平台上的文件
+        text, bad = net.handle_tool("tok-pub", "publish_file", {"file_id": "stg_never"})
+        assert bad and "找不到文件" in text
+        # 发出去的附件（之后几轮按 sha256 认）也能发布
+        sent = net._store_staged(ctx, staged["file_id"], ctx.staged[staged["file_id"]])
+        from matrix.models import Message
+        net._append(chat, Message(id="msg-sent", role="agent", agent_id=a.id, text="附上", attachments=[sent]))
+        text, bad = net.handle_tool("tok-pub", "publish_file", {"file_id": sent["sha"], "name": "副本.pdf"})
+        assert not bad and net.project_file(g.id, "副本.pdf", actor=maya).read_bytes() == b"%PDF-1.7 demo"
+        # 项目里有别人、这一轮读过只有 maya 在场的资料：不放行
+        bob, = users(net, "bob@x.io")
+        g.participants.append(bob)
+        ctx.sources = ["elsewhere"]
+        text, bad = net.handle_tool("tok-pub", "publish_file", {"file_id": sent["sha"], "name": "再一份.pdf"})
+        assert bad and "再一份.pdf" not in [f["name"] for f in net.project_files(g)]
+        ctx.sources = []
+        g.participants.remove(bob)
+    finally:
+        net._contexts.pop("tok-pub", None)
+    with net._lock:
+        net._seat(chat, a.id)
+    assert net.workdir_files("seat", f"{chat.id}/{a.id}", actor=maya)["note"].startswith("外部平台 Agent")
+
+
+def test_platform_agent_reads_matrix_files_on_demand(env: Env):
+    """外部平台 Agent 的工作目录在平台上：read_matrix_file 按需读 Matrix 这边的文本文件——看得到的项目资料（不变量 26）、
+    它发起并已经交付的委托的产物（只给直接委托方）、这一轮拿得到的附件；二进制读不了；长的分页；云侧 Agent 没有这个工具。"""
+    from matrix.models import Delegation, Task, TaskStatus
+    net = env.net
+    maya, = users(net, "maya@x.io")
+    a = net.add_remote_agent("demo", "expense", API_KEY, actor=maya)
+    other = net.create_agent("O", "o", [], [], actor=maya)
+    g = net.create_project("P", "", [a.id, other.id], actor=maya)
+    chat = net.project_chat(g.id, actor=maya)
+    probe = ExecContext(kind="seat", id=f"{chat.id}/{a.id}", agent_id=a.id, conversation_id=chat.id, project_id=g.id,
+                        authority=[], constraints=[], depth=0, chain=[a.id], remote=True)
+    assert "read_matrix_file" not in net._file_tools(probe, a)                  # 基础接入：调不到 Matrix 的工具
+    env.connect_mcp(a.id, maya)
+    net.publish_file(g.id, "设计/方案.md", ("第一段。" * 6000).encode(), actor=maya)
+    net.publish_file(g.id, "明细.csv", "姓名,金额\n张三,120\n".encode("gbk"), actor=maya)
+    net.publish_file(g.id, "机密/薪资.md", b"x", actor=maya)
+    net.publish_file(g.id, "图.png", b"\x89PNG\r\n\x1a\n\x00\x00", actor=maya)
+    g.file_access = {"机密": {"agents": [other.id]}}
+    ctx = ExecContext(kind="seat", id=f"{chat.id}/{a.id}", agent_id=a.id, conversation_id=chat.id, project_id=g.id,
+                      authority=[], constraints=[], depth=0, chain=[a.id], remote=True)
+    ctx.file_tools = net._file_tools(ctx, a)
+    assert "read_matrix_file" in ctx.tools
+    net._contexts["tok-read"] = ctx
+    read = lambda **kw: net.handle_tool("tok-read", "read_matrix_file", kw)  # noqa: E731
+    try:
+        text, bad = read(ref="project/设计/方案.md")
+        assert not bad and "第一段。" in text and "offset=20000" in text          # 长的分页
+        text, bad = read(ref="project/设计/方案.md", offset=20000)
+        assert not bad and "共 24000 个" in text and "接着读" not in text
+        text, bad = read(ref="project/设计/方案.md", offset=24000)
+        assert bad and "已经读到末尾" in text
+        text, bad = read(ref="project/明细.csv")
+        assert not bad and "张三,120" in text                                      # GBK 也读得出
+        text, bad = read(ref="project/机密/薪资.md")
+        assert bad and "看不到" in text                                         # 可见范围外的
+        text, bad = read(ref="project/图.png")
+        assert bad and "不是文本" in text
+        # 委托交付的产物：只认它发起、已经交付、交付通知里列出的
+        t = Task(id="task-rd01", conversation_id=chat.id, project_id=g.id, delegator_id=a.id, delegatee_id=other.id,
+                 parent_task_id=None, depth=1, status=TaskStatus.RUNNING, owners=[maya],
+                 delegation=Delegation(mission="m", authority=[], constraints=[], expected_outcome="o"),
+                 result={"files": ["out/报告.md"]})
+        net.store.tasks[t.id] = t
+        (net.store.task_dir(t.id) / "out").mkdir(parents=True)
+        (net.store.task_dir(t.id) / "out" / "报告.md").write_text("结论：可以报", encoding="utf-8")
+        text, bad = read(ref=f"deliveries/{t.id}/out/报告.md")
+        assert bad                                                              # 还没交付（或交付在等所有者确认）
+        t.status = TaskStatus.IN_REVIEW
+        text, bad = read(ref=f"deliveries/{t.id}/out/报告.md")
+        assert not bad and "结论：可以报" in text
+        with net._lock:                                                         # 交付时拷给委托方的那份优先：就是交付的内容
+            net._seat(chat, a.id)
+            copy = net._delivery_dir(t)
+        (copy / "out").mkdir(parents=True)
+        (copy / "out" / "报告.md").write_text("交付时的版本", encoding="utf-8")
+        text, bad = read(ref=f"deliveries/{t.id}/out/报告.md")
+        assert not bad and "交付时的版本" in text
+        text, bad = read(ref=f"deliveries/{t.id}/out/没列出的.md")
+        assert bad
+        t.delegator_id = other.id                                               # 不是它发起的
+        text, bad = read(ref=f"deliveries/{t.id}/out/报告.md")
+        assert bad
+        # 附件：这一轮拿得到的，按 sha256
+        att = net._store_attachment(chat.id, "备注.txt", "人发来的备注".encode(), "text/plain", by=maya)
+        from matrix.models import Message
+        net._append(chat, Message(id="msg-att", role="user", user_id=maya, text="看看", attachments=[att]))
+        text, bad = read(ref=att["sha"])
+        assert not bad and "人发来的备注" in text
+        text, bad = read(ref="随便写的")
+        assert bad and "project/" in text
+    finally:
+        net._contexts.pop("tok-read", None)
+    cloud = ExecContext(kind="seat", id=f"{chat.id}/{other.id}", agent_id=other.id, conversation_id=chat.id,
+                        project_id=g.id, authority=[], constraints=[], depth=0, chain=[other.id])
+    assert "read_matrix_file" not in net._file_tools(cloud, other)              # 云侧：project/ 挂在工作目录里
+
+
+def test_platform_prompts_point_to_read_matrix_file():
+    """交付通知给外部平台委托方时列出 deliveries/<task_id>/<路径> 并让它用 read_matrix_file 读，不说“已拷进你的工作目录”；
+    提示词“文件”一节在有这个工具时写明项目资料与产物怎么读。"""
+    from matrix.models import Delegation, Task, TaskStatus
+    from matrix.protocol import format_delivery, format_remote_files
+    t = Task(id="task-p1", conversation_id="conv-1", project_id="prj-1", delegator_id="a", delegatee_id="b",
+             parent_task_id=None, depth=1, status=TaskStatus.IN_REVIEW, owners=[],
+             delegation=Delegation(mission="m", authority=[], constraints=[], expected_outcome="o"),
+             result={"files": ["out/报告.md"], "files_dir": "deliveries/task-p1", "report": "好", "knowledge_key": "k"})
+    remote_text = format_delivery(t, "B", remote=True)
+    assert "deliveries/task-p1/out/报告.md" in remote_text and "read_matrix_file" in remote_text
+    assert "已拷进你工作目录" not in remote_text and "已拷进你工作目录" in format_delivery(t, "B")
+    assert "read_matrix_file" in format_remote_files([], read=True)
+    from matrix.engine import _as_text
+    noise = bytes((i * 37 + 11) % 255 + 1 for i in range(4000))                 # 没有 NUL 的二进制：不当文本
+    assert _as_text(noise) is None and _as_text("中文".encode("gbk")) == "中文" and _as_text(b"\xef\xbb\xbfok") == "ok"
+    assert "read_matrix_file" not in format_remote_files([])
+
+
+def test_staging_is_allowed_when_the_round_can_publish(env: Env, monkeypatch: pytest.MonkeyPatch):
+    """暂存要这一轮用得上：有 send_file、delegate 或 publish_file 才收，都没有 403。"""
+    net = env.net
+    ctx = object()
+    monkeypatch.setattr(net, "_remote_round", lambda key, sid: (ctx, ["publish_file", "list_members"]))
+    assert net.remote_staging_round("k", "s") is ctx
+    monkeypatch.setattr(net, "_remote_round", lambda key, sid: (ctx, ["list_members"]))
+    with pytest.raises(StagingRefused) as e:
+        net.remote_staging_round("k", "s")
+    assert e.value.status == 403 and "publish_file" in str(e.value)

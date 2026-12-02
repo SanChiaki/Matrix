@@ -31,11 +31,12 @@
 
 | 情况 | 怎么处理 | 谁来做 |
 | --- | --- | --- |
-| 文件 id / 临时链接在某处（平台的回答、别人的消息），Agent 要拿来用 | 模型主动调 `fetch_file(source, ref)`，这一轮中途拉进暂存区，再由它 `send_file(file_id)` 或写进 `delegate` 的 `attachments`；平台 Agent 自己、读到它回答的云侧 / 端侧 Agent 都能用 | 模型调工具（要能调 Matrix 的工具），Matrix 取 |
+| 文件 id / 临时链接在某处（平台的回答、别人的消息），Agent 要拿来用 | 模型主动调 `fetch_file(source, ref)`，这一轮中途拉进暂存区，再由它 `send_file(file_id)`、`publish_file(file_id)`（进项目资料）或写进 `delegate` 的 `attachments`；平台 Agent 自己、读到它回答的云侧 / 端侧 Agent 都能用 | 模型调工具（要能调 Matrix 的工具），Matrix 取 |
 | 平台在流里报出产出的文件 | 标准形状的 `file {ref, name}` 事件：按平台目录的 `files.sources` 取回，照 `send_file` 附在这一轮的回复上 | 驱动 + Matrix（**基础接入也行**） |
 | 平台 Agent 谁也没调工具，只在自己的回复正文里写了产出的文件 id | `files.scan`：Matrix 在这一轮结束后扫最终回复，认出这一轮新出现的 id，取回并自动附上（第 6.4 节，默认关） | Matrix 自己（**基础接入也行**） |
 | 平台的对话接口按入参收文件 | 平台目录的 `files.in`：`url` 附 Matrix 签的短期链接，`upload` 先传到平台的文件接口、附平台的 file_id | 驱动（发起这一轮时） |
 | 平台上的工具按 file_id / 链接读文件 | `export_file(file)` 按 `files.export` 返回短期链接或平台的 file_id | 模型调工具，Matrix 交 |
+| 模型要看 Matrix 这边一个文本文件的内容（项目资料、委托交付的产物、附件） | `read_matrix_file(ref, offset?, limit?)`：内容作为工具结果返回，用到时再读（第 6.5 节） | 模型调工具（要能调 Matrix 的工具），Matrix 读 |
 
 原来的两条照旧：平台带请求头来取（`files.in = pull`，默认）、平台主动推（`POST /mcp/remote/files`）。
 
@@ -203,6 +204,24 @@ ref 恰好匹配一个来源的 `ref` 正则才取；一个都不匹配、或匹
   （否则一句“已把 file-x 转给 B”就会把只想转交的文件附到群聊回复上）。模型在这一轮里取的记在 `ExecContext.fetched`。
 
 平台能报 `file` 事件就用事件；`scan` 是兜底，默认关。
+
+### 6.5 `read_matrix_file(ref, offset?, limit?)`
+
+外部平台 Agent 的工作目录在平台上：云侧拷进工作目录的 `project/`（项目资料）、`deliveries/`（委托交付的产物）它看不到，
+附件也只能让平台去取。这些都不随请求推送——不是每一轮都用得上——提示词只列清单，模型用到哪个读哪个，
+内容作为工具结果返回，平台不需要任何收文件的方式。只给**完整接入**（签了 MCP 密钥）的外部平台 Agent：基础接入调不到 Matrix 的工具，
+提示词与交付通知也就不提它；云侧、端侧照旧用 harness 自带的读文件工具读挂进来的。
+
+| `ref` | 读什么 | 可见范围 |
+|---|---|---|
+| `project/<路径>` | 项目档案里的一份资料（提示词“项目档案”里列出的） | 这个 Agent 看得到的（不变量 26），同云侧拷进 `project/` 的 |
+| `deliveries/<task_id>/<路径>` | 它委托出去、已经交付的委托的产物（交付通知里按这个写法列出） | 只给直接委托方；`in_review` / `completed` 才给（交付要所有者确认的，确认之后才交付，不变量 22）；只认交付时记下的那些文件。先读交付时拷给委托方的那份（就是交付的内容），没有时读执行者的检查点（沙箱方式）或委托目录 |
+| 附件的 sha256 | 这一轮拿得到的附件 | 同 `GET /mcp/remote/files/<sha256>` |
+
+- 只读文本：UTF-8，或 GB18030（中文 Windows 上 Excel 导出的 CSV 常是 GBK）；有 NUL、控制字符多的当二进制。PDF、图片、表格这类报错，
+  附件提示用 `export_file` 或 `GET /mcp/remote/files/<sha256>`。
+- 一次最多返回 2 万个字符，没读完时结果末尾写着接着读的 `offset`，读过末尾时报“已经读到末尾”；超过 2 MB 的不读（先看大小，不读进内存）。
+- 不扩大别的入口的范围：`export_file`、`GET /mcp/remote/files/…`、`publish_file(file_id=…)` 照旧只认附件与暂存的文件。
 
 ## 7. 多轮对话里反复提到同一个文件
 
