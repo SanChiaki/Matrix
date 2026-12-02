@@ -15,6 +15,7 @@ from .models import (AGENT_HOME as HOME, ARCHIVE_TOOLS, CHAT_TOOLS, ATTACHMENTS,
                      FILE_TOOLS, HOME_TOOLS, MCP_PREFIX, NOTE_TOOLS, PLUGIN_MOUNT, PLUGIN_TOOLS, PROJECT_FILES, RELEASES, SKILLS, ABILITY_TOOLS,
                      REQUEST_TOOLS, SESSION_TOOLS, AgentNode, Conversation, Decision, KnowledgeItem, Message, Project,
                      Proposal, Question, Task, UserRequest, attachment_rel)
+from .workdir import DELIVERIES as DELIVERIES_DIR
 
 
 def authority_lines(authority: list[str]) -> str:
@@ -138,6 +139,9 @@ TOOL_GUIDE: dict[str, str] = {
                    "返回 file_id；再用 send_file(file_id=…) 发给人，或写进 delegate 的 attachments。"
                    "source 写来源 id，ref 写那个文件 id 或链接；不要把链接直接贴给人当作发了文件。"
                    "这个对话里取过的同一个文件直接用已有的那份，要最新的内容时加 fresh=true。"),
+    "read_matrix_file": ("外部平台 Agent 读 Matrix 这边的一个文本文件，内容作为结果返回（只在用到时读）：ref 写 `project/<路径>`"
+                         "（项目档案里的资料）、`deliveries/<task_id>/<路径>`（你委托出去、已经交付的产物）或附件的 sha256；"
+                         "长的按结果里写的 offset 接着读。PDF、图片这类读不了：附件用 export_file 交给你的平台。"),
     "export_file": ("把这一轮拿得到的一个文件（附件的 sha256，或暂存的 file_id）按你所在平台的方式交给你："
                     "返回一条短期下载链接或平台的 file_id，给你平台上的工具用。只在这一轮有效。"),
     "answer_question": ("回答你委托的成员问你的问题（question_id 来自网络通知）。它一直在等：能替人决定的就直接答，"
@@ -717,7 +721,7 @@ def format_task_result(task: Task, agent_name: str) -> str:
 
 
 def format_remote_files(items: list[dict[str, Any]], handed: dict[str, str] | None = None,
-                        export: bool = False, emit: bool = False, scan: bool = False) -> str:
+                        export: bool = False, emit: bool = False, scan: bool = False, read: bool = False) -> str:
     """外部平台 Agent 的提示词末尾：附件不在它的工作目录里，写明这一轮拿得到哪些、怎么拿到，以及怎么发文件。
     `handed`：已经随这条消息交给平台的（sha → "链接" / "平台文件"，平台目录的 files.in），其余的平台带 MCP 请求头来取。
     `export`：这一轮有 export_file。`emit`：平台在流里报的 file 事件 Matrix 取得回来（files.source）。"""
@@ -735,6 +739,10 @@ def format_remote_files(items: list[dict[str, Any]], handed: dict[str, str] | No
         lines.append("- 这一轮拿得到的文件（平台带调 Matrix MCP 的同一份请求头 `GET /mcp/remote/files/<sha256>` 取内容）：")
         lines += [f"  - {a.get('name', '')}（{a.get('mime', '')}，{_size(int(a.get('size', 0)))}）："
                   f"`GET /mcp/remote/files/{a['sha']}`" for a in pulled]
+    if read:
+        lines.append(f"- 上面“项目档案”里列出的文件、委托交付的产物也都在 Matrix 这边，不在你的平台上：要看内容时用 "
+                     f"`{MCP_PREFIX}read_matrix_file`（`project/<路径>`、`deliveries/<task_id>/<路径>` 或附件的 sha256）读，"
+                     "用到哪个读哪个。")
     if export:
         lines.append(f"- 要平台上的工具读某个文件：`{MCP_PREFIX}export_file`（写它的 sha256）拿一条短期链接或平台的 file_id。")
     lines.append("- 要发文件：先 `POST /mcp/remote/files?name=<文件名>`（请求体就是内容）拿 file_id，"
@@ -759,8 +767,8 @@ def format_file_sources(sources: list[dict[str, Any]], send: bool = True, task: 
     return "\n".join(lines)
 
 
-def format_delivery(task: Task, agent_name: str) -> str:
-    """交付通知：委托方据此验收。"""
+def format_delivery(task: Task, agent_name: str, remote: bool = False) -> str:
+    """交付通知：委托方据此验收。remote：委托方是外部平台 Agent（产物不在它的工作目录里，用 read_matrix_file 读）。"""
     r = task.result or {}
     head = [f"## 网络通知：{agent_name} 交付了任务 {task.id}（待你验收）",
             f"目标：{task.delegation.mission}",
@@ -771,13 +779,17 @@ def format_delivery(task: Task, agent_name: str) -> str:
         head.append("越权记录：" + "；".join(task.violations))
     head.append(f"结果知识 `{r.get('knowledge_key')}`；接受后可在后续委托的 share 中引用。")
     files = r.get("files") or []
-    if files:
+    if files and remote:
+        shown = "、".join(f"`{DELIVERIES_DIR}/{task.id}/{f}`" for f in files[:30]) + (f" 等 {len(files)} 个" if len(files) > 30 else "")
+        head.append(f"产物（在 Matrix 这边，不在你的平台上）：{shown}。要看内容用 `{MCP_PREFIX}read_matrix_file` 按这些路径读。")
+    elif files:
         shown = "、".join(files[:30]) + (f" 等 {len(files)} 个" if len(files) > 30 else "")
         head.append(f"产物：已拷进你工作目录的 `{r.get('files_dir')}/`（{shown}），是你自己的副本，可以直接用、改、发布。")
     if r.get("files_note"):
         head.append(f"产物说明：{r['files_note']}")
     if r.get("sent_files"):
-        head.append(f"执行者发来的文件：{'、'.join(r['sent_files'][:30])}，只读副本在你工作目录的 `attachments/` 下。")
+        head.append(f"执行者发来的文件：{'、'.join(r['sent_files'][:30])}，" + (
+            "在提示词末尾“文件”一节里（按 sha256 取、读）。" if remote else "只读副本在你工作目录的 `attachments/` 下。"))
     return "\n".join(head + ["", str(r.get("report", ""))[:6000],
                              "", f"用 accept_task 接受，或用 request_changes 写明要改什么（task_id: {task.id}）。"])
 

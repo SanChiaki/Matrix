@@ -700,7 +700,7 @@ def test_file_tools_are_listed_on_the_external_mcp(make_env):
     dm = net.direct_chat(a.id, actor=maya)
     ctx = _ctx(dm.id, a.id)
     ctx.file_tools = net._file_tools(ctx, a)
-    assert ctx.file_tools == ["fetch_file", "export_file"]
+    assert ctx.file_tools == ["fetch_file", "export_file", "read_matrix_file"]
     bridge = type("B", (), {"token": "t-live", "names": ctx.tools, "handler": staticmethod(lambda n, args: ("[]", False))})()
     net._contexts["t-live"] = ctx
     net.remote_bindings.bind(a.id, "s-live", bridge)

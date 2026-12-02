@@ -71,6 +71,9 @@
       信息流检查（不变量 22）、资料的可见范围（不变量 26）、同名覆盖）。`file_id` 也可以是之前几轮暂存后发出去的 file_id，
       或这一轮拿得到的附件的 sha256（提示词“文件”一节列出的）——人发来的附件、别的 Agent 发来的文件都能直接进资料。
       外部平台 Agent 给 `path` 一律报错并提示先暂存：它的工作目录在平台上，Matrix 读不到。
+  - **读 Matrix 这边的文本文件**：`read_matrix_file(ref)`，`ref` 是 `project/<路径>`（项目资料）、`deliveries/<task_id>/<路径>`
+    （它委托出去、已经交付的产物）或附件的 sha256；内容作为工具结果返回，按需读，不随请求推送（[files-across-platforms.md](files-across-platforms.md) 第 6.5 节）。
+    交付通知给外部平台委托方时按 `deliveries/<task_id>/<路径>` 列出产物，不说“已拷进你的工作目录”。
   - **取**：`GET /mcp/remote/files/<sha256>`，只给这一轮本来拿得到的，口径同云侧挂进工作目录 `attachments/` 的（`_attachments_for`）：
     席位是对话里它看得到的消息上的附件；委托任务是委托方转交的；再加它发起、**已经交付**的委托里执行者发来的（只给直接委托方）。
     别的一律 404。下载一律以附件返回（`Content-Disposition: attachment`、`nosniff`），响应头 `X-File-Sha256`。
@@ -126,7 +129,8 @@
 
 - 基础接入默认只送文本：附件、项目文件、技能正文平台拿不到；平台目录写了 `files.in`（`url` / `upload`）时附件随对话请求交过去，
   写了 `files.source` 时平台在流里报的文件取得回来（[files-across-platforms.md](files-across-platforms.md)）。
-  完整接入时附件与平台产出的文件经第 4 节“传文件”进出，项目文件用档案工具读；项目档案文件、技能正文还不能按文件取。
+  完整接入时附件与平台产出的文件经第 4 节“传文件”进出，项目档案里的文件、委托交付的产物用 `read_matrix_file` 按需读文本内容（[files-across-platforms.md](files-across-platforms.md) 第 6.5 节）；
+  技能正文还拿不到，非文本的项目资料、产物也还交不到平台上。
 - 运行中提问（`ask_user_question`）、工作区外溢审批都没有：平台自己的权限弹窗转不回来。
 - Matrix 的连接器不经 `/mcp/remote` 提供；要用户鉴权的系统走调用方授权透传。
 - 平台上 Agent 的工具名前缀可能和提示词里写的 `mcp__matrix_net__*` 不一样：模型一般能对上，对不上时要在平台的 Agent 说明里写一句。
