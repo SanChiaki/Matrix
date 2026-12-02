@@ -5960,6 +5960,9 @@ class Network:
         """调用方不持有锁。返回记进 task.result 的产物说明。"""
         if agent.device_runtime:
             return {"files": [], "files_note": "执行者在端侧：产物留在它的设备上，需要的文件请它用 publish_file 发布"}
+        if agent.remote:  # 工作目录在它的平台上，Matrix 这边没有产物可拷；它 send_file 的文件随交付到（sent_files）
+            return {"files": [], "files_note": "执行者在外部平台：产物在它的平台上；它发来的文件在交付的附件里，"
+                                               "要进项目资料请它用 publish_file(file_id=…) 发布"}
         delegator = self.store.agents.get(task.delegator_id)
         if self._sandboxed(agent) and (dst is not None or self._sandboxed(delegator)):
             return self._hand_over_checkpoint(task, dst)
@@ -5974,7 +5977,8 @@ class Network:
     # 人看工作目录：Agent 的所有者浏览、下载它的席位与任务工作目录里的产物（只读，口径同委托产物）。
     # 席位只给 Agent 的所有者（联合项目里工作目录只给所有者，不变量 13）；任务给两端的所有者（与委托产物的去向一致）。
     def _workdir_of(self, kind: str, ref: str, actor: str | None) -> Path | None:
-        """kind=seat：ref 是“对话/Agent”；kind=task：ref 是任务 id。端侧执行时返回 None（目录在用户电脑上）。"""
+        """kind=seat：ref 是“对话/Agent”；kind=task：ref 是任务 id。端侧执行时返回 None（目录在用户电脑上），
+        外部平台 Agent 也是 None（目录在它的平台上，Matrix 这边没有它的产物）。"""
         with self._lock:
             if kind == "task":
                 t = self.visible_task(ref, actor)
@@ -5982,7 +5986,7 @@ class Network:
                 if a is not None and actor is not None and actor != a.owner_id and \
                         flow.passes(t.session_sources, {actor}, self._present(a), self._granted(t.project_id, a.id)):
                     raise NetworkError("执行者用到了别处的资料，工作目录要等它的所有者确认交付后才能看")  # 不变量 22
-                return None if a is not None and a.device_runtime else self.store.task_dir(t.id)
+                return None if a is not None and (a.device_runtime or a.remote) else self.store.task_dir(t.id)
             conv_id, _, agent_id = ref.partition("/")
             conv = self.visible_conv(conv_id, actor)
             a = self.store.agents.get(agent_id)
@@ -5990,7 +5994,14 @@ class Network:
             self._check(seat is not None and a is not None and self.sees_process(a, actor, conv), f"seat {ref}")  # 跟着对话走
             if not self.sees_reply_text(a, actor, conv):
                 raise NetworkError("Agent 用到了别处的资料，工作目录要等它的所有者确认后才能看")  # 不变量 22，同委托
-            return None if a.device_runtime else self.store.root / seat.workdir
+            return None if a.device_runtime or a.remote else self.store.root / seat.workdir
+
+    def _workdir_agent(self, kind: str, ref: str) -> AgentNode | None:
+        """工作目录属于哪个 Agent（只读一次字典）。"""
+        if kind == "task":
+            t = self.store.tasks.get(ref)
+            return self.store.agents.get(t.delegatee_id or "") if t is not None else None
+        return self.store.agents.get(ref.partition("/")[2])
 
     def workdir_files(self, kind: str, ref: str, actor: str | None = None) -> dict[str, Any]:
         root = self._workdir_of(kind, ref, actor)
@@ -6001,6 +6012,9 @@ class Network:
                      for f in (ck.files if ck else [])][:workdir.MAX_FILES]
             return {"files": files, "note": "上一轮结束时的检查点"}
         if root is None:
+            a = self._workdir_agent(kind, ref)
+            if a is not None and a.remote:
+                return {"files": [], "note": "外部平台 Agent：工作目录在它自己的平台上；它发出的文件在回复的附件里，发布进档案的在项目资料里"}
             return {"files": [], "note": "在端侧运行：工作目录在所有者的电脑上"}
         return {"files": workdir.listing(root)}
 
@@ -7730,18 +7744,34 @@ class Network:
         return "\n".join(format_decision(d, self._name, self._email) for d in ds), False
 
     def _tool_publish_file(self, ctx: ExecContext, args: dict[str, Any]) -> tuple[str, bool]:
-        """把当前工作目录里的一个文件（不是 project/ 或 agent-home/ 下的）发布到项目档案。"""
+        """把当前工作目录里的一个文件（不是 project/ 或 agent-home/ 下的）发布到项目档案；或者给 file_id：
+        这一轮暂存的文件（外部平台 Agent 的 /mcp/remote/files、fetch_file），之前几轮暂存后发出去的 file_id，
+        或这一轮拿得到的附件的 sha256（_staged_or_attachment，口径同 send_file / export_file）。"""
         g = self._require_project(ctx, delegate=False)
         holder = self._holder(ctx.kind, ctx.id)
-        rel = str(args.get("path", "")).strip()
-        top = Path(rel).parts[0] if Path(rel).parts else ""
-        if top in (PROJECT_FILES, HOME_DIR, SKILLS) or workdir.safe_rel(rel) is None:
-            return f"找不到 {rel}：只能发布当前工作目录里的文件（不含 {PROJECT_FILES}/ 与 {HOME_DIR}/）", True
+        rel, fid = str(args.get("path", "")).strip(), str(args.get("file_id", "")).strip()
 
         def publish(fname: str, content: bytes) -> str:
             name = self.publish_file(g.id, fname, content, agent_id=ctx.agent_id, source=ctx.id)
             return f"已发布到项目档案：{PROJECT_FILES}/{name}。项目里所有人此后都能读到。"
         agent = self.store.agents.get(ctx.agent_id)
+        if fid or (agent is not None and agent.remote and not rel):
+            # 外部平台 Agent：工作目录在平台上，Matrix 读不到 path；平台先暂存（或 fetch_file 取来）再给 file_id
+            if not fid:
+                return ("你的文件在你自己的平台上，Matrix 读不到 path：先把文件 POST 到 /mcp/remote/files（同一把密钥与会话 id），"
+                        "或用 fetch_file 从登记的来源取来，再用返回的 file_id 调 publish_file"), True
+            got = self._staged_or_attachment(ctx, fid)
+            if got is None:
+                return (f"找不到文件 {fid}：只认这一轮暂存的文件（/mcp/remote/files 或 fetch_file，一轮结束就删）、"
+                        "之前发出去的 file_id，或这一轮拿得到的附件的 sha256"), True
+            fname, content = got
+            return publish(str(args.get("name", "")).strip() or fname, content), False
+        if agent is not None and agent.remote:
+            return ("你的工作目录在你自己的平台上，Matrix 读不到 path：先把文件 POST 到 /mcp/remote/files，"
+                    "再用返回的 file_id 调 publish_file"), True
+        top = Path(rel).parts[0] if Path(rel).parts else ""
+        if top in (PROJECT_FILES, HOME_DIR, SKILLS) or workdir.safe_rel(rel) is None:
+            return f"找不到 {rel}：只能发布当前工作目录里的文件（不含 {PROJECT_FILES}/ 与 {HOME_DIR}/）", True
         if agent is not None and agent.device_runtime:
             # 端侧：工作目录在用户电脑上，向连接器要文件（越界由连接器再挡一次）
             content = self._device_of_context(ctx.id).fetch_file(ctx.id, rel) \
@@ -9331,10 +9361,10 @@ class Network:
         return ok({"content": [{"type": "text", "text": text}], "isError": bad})
 
     def remote_staging_round(self, key: str, session_id: str) -> ExecContext:
-        """平台要暂存文件时先认这一轮（读请求体之前）：这一轮还得有 send_file 或 delegate，暂存了才发得出去。"""
+        """平台要暂存文件时先认这一轮（读请求体之前）：这一轮还得有 send_file、delegate 或 publish_file，暂存了才用得上。"""
         ctx, names = self._remote_round(key, session_id)
-        if names is not None and not {"send_file", "delegate"} & set(names):
-            raise StagingRefused("这一轮没有 send_file 也没有 delegate，暂存了也发不出去", 403)
+        if names is not None and not {"send_file", "delegate", "publish_file"} & set(names):
+            raise StagingRefused("这一轮没有 send_file、delegate 也没有 publish_file，暂存了也用不上", 403)
         return ctx
 
     def remote_file(self, key: str, session_id: str, sha: str) -> tuple[Path, dict[str, Any]]:
@@ -9392,7 +9422,7 @@ class Network:
             item = {"name": fname, "size": len(data), "sha": hashlib.sha256(data).hexdigest(), "mime": _clean_mime(mime, fname)}
             ctx.staged[fid] = item
         return {"file_id": fid, "name": fname, "size": item["size"], "sha256": item["sha"],
-                "note": "这一轮里用 send_file(file_id=…) 发给对话里的人；一轮结束就删"}
+                "note": "这一轮里用 send_file(file_id=…) 发给对话里的人，或 publish_file(file_id=…) 发布进项目档案；一轮结束就删"}
 
     def _drop_staged(self, ctx: ExecContext) -> None:
         """一轮结束：删掉这一轮暂存的文件（发出去的已经拷进对话的附件区），这一轮签出的短期链接作废。"""
@@ -9553,6 +9583,26 @@ class Network:
             if sha is None:
                 return None
             return next((a for a in self._attachments_for(ctx) if a["sha"] == sha), None)
+
+    def _staged_or_attachment(self, ctx: ExecContext, ref: str) -> tuple[str, bytes] | None:
+        """（文件名, 内容）：这一轮暂存的 file_id；之前几轮暂存、已经发出去的 file_id（就是对话里的那份附件）；
+        或这一轮拿得到的附件的 sha256。都只在这一轮本来就拿得到时给（_attachments_for），不放宽可见性。"""
+        with ctx.lock:
+            item = ctx.staged.get(ref)
+        if item is not None:
+            f = self.store.root / "staging" / ref
+            return (item["name"], f.read_bytes()) if f.is_file() else None
+        meta = self._known_attachment(ctx, f"stg:{ref}")
+        if meta is None and re.fullmatch(r"[0-9a-f]{64}", ref):
+            with self._lock:
+                meta = next((a for a in self._attachments_for(ctx) if a["sha"] == ref), None)
+        if meta is None:
+            return None
+        p = self._attachment_path(ctx.conversation_id, meta["sha"])
+        if p is None:  # 委托转交的附件存在发起它的对话下
+            t = self.store.tasks.get(ctx.id) if ctx.kind == "task" else None
+            p = self._attachment_path(t.conversation_id, meta["sha"]) if t is not None else None
+        return (meta["name"], p.read_bytes()) if p is not None else None
 
     def _store_staged(self, ctx: ExecContext, fid: str, item: dict[str, Any], name: str = "") -> dict[str, Any]:
         """暂存的文件存进对话的附件区（send_file / delegate 转交），并记下它的各个 id。"""

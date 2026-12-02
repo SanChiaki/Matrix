@@ -451,6 +451,7 @@ def test_two_platform_agents_pass_files_in_chat_and_along_a_delegation(env: Env)
     assert [x["name"] for x in t.attachments] == ["报销助手汇总.md"]
     assert [x["name"] for x in t.sent_files] == ["差旅助手汇总.md"] and not t.pending_files
     assert t.result["sent_files"] == ["差旅助手汇总.md"]
+    assert "外部平台" in t.result.get("files_note", "") and t.result.get("files") == []   # 没有本机产物可拷：说清去向
     got = env.demo.downloads[n:]
     assert ("travel", 200, report("expense")) in got and ("expense", 200, report("travel")) in got
     # 人在任务详情里下载得到交回的文件；任务里发的不进群聊
@@ -503,3 +504,46 @@ def test_platform_deltas_stream_and_become_one_step(env: Env):
     assert ds and "".join(d["text"] for d in ds) == "处理中" and ds[-1]["done"]
     reply = dm.messages[-1]
     assert [s["text"] for s in reply.steps if s["kind"] == "text"] == ["处理中"]
+
+
+def test_platform_agent_publishes_staged_files_to_the_project(env: Env):
+    """外部平台 Agent 的文件在平台上：publish_file 认 file_id（这一轮暂存的、之前发出去的、拿得到的附件的 sha256），
+    发布进项目档案；给 path 时提示先暂存；会话读过越界的来源时不放行（不变量 22，同 send_file）；
+    工作目录面板不列本机的空目录。"""
+    net = env.net
+    maya, = users(net, "maya@x.io")
+    a = net.add_remote_agent("demo", "expense", API_KEY, actor=maya)
+    g = net.create_project("P", "", [a.id], actor=maya)
+    chat = net.project_chat(g.id, actor=maya)
+    ctx = ExecContext(kind="seat", id=f"{chat.id}/{a.id}", agent_id=a.id, conversation_id=chat.id, project_id=g.id,
+                      authority=[], constraints=[], depth=0, chain=[a.id], remote=True)
+    assert "publish_file" in ctx.tools
+    net._contexts["tok-pub"] = ctx
+    try:
+        staged = net.stage_remote_file(ctx, "方案.pdf", b"%PDF-1.7 demo")
+        text, bad = net.handle_tool("tok-pub", "publish_file", {"file_id": staged["file_id"], "name": "设计/方案.pdf"})
+        assert not bad and "设计/方案.pdf" in text
+        assert net.project_file(g.id, "设计/方案.pdf", actor=maya).read_bytes() == b"%PDF-1.7 demo"
+        text, bad = net.handle_tool("tok-pub", "publish_file", {"path": "方案.pdf"})
+        assert bad and "/mcp/remote/files" in text                              # path 读不到平台上的文件
+        text, bad = net.handle_tool("tok-pub", "publish_file", {"file_id": "stg_never"})
+        assert bad and "找不到文件" in text
+        # 发出去的附件（之后几轮按 sha256 认）也能发布
+        sent = net._store_staged(ctx, staged["file_id"], ctx.staged[staged["file_id"]])
+        from matrix.models import Message
+        net._append(chat, Message(id="msg-sent", role="agent", agent_id=a.id, text="附上", attachments=[sent]))
+        text, bad = net.handle_tool("tok-pub", "publish_file", {"file_id": sent["sha"], "name": "副本.pdf"})
+        assert not bad and net.project_file(g.id, "副本.pdf", actor=maya).read_bytes() == b"%PDF-1.7 demo"
+        # 项目里有别人、这一轮读过只有 maya 在场的资料：不放行
+        bob, = users(net, "bob@x.io")
+        g.participants.append(bob)
+        ctx.sources = ["elsewhere"]
+        text, bad = net.handle_tool("tok-pub", "publish_file", {"file_id": sent["sha"], "name": "再一份.pdf"})
+        assert bad and "再一份.pdf" not in [f["name"] for f in net.project_files(g)]
+        ctx.sources = []
+        g.participants.remove(bob)
+    finally:
+        net._contexts.pop("tok-pub", None)
+    with net._lock:
+        net._seat(chat, a.id)
+    assert net.workdir_files("seat", f"{chat.id}/{a.id}", actor=maya)["note"].startswith("外部平台 Agent")

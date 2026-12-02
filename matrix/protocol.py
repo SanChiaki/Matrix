@@ -150,7 +150,8 @@ TOOL_GUIDE: dict[str, str] = {
     "list_decisions": "查看项目档案里的全部决定（include_inactive 包含已取代 / 撤销的）。",
     "publish_file": ("把当前工作目录里的一个文件（或一个目录，打成 zip）发布进项目档案，成员此后在 `./project/` 读到"
                      "（只发布别人要用、已经定稿的交付物）。name 可以带目录（如 `设计/方案.md`）放进档案里的某个目录，"
-                     "放进有可见范围的目录就只有那些成员看得到。"),
+                     "放进有可见范围的目录就只有那些成员看得到。外部平台 Agent 不写 path，写 file_id（暂存或 fetch_file 拿到的，"
+                     "或附件的 sha256）。"),
     "add_link": ("把外部的一个链接（http/https，如你在别的系统里建好的看板、文档）加进项目资料，所有人都能点开"
                  "（name：名称，url：地址，note：一句说明）。同一个地址再加就是更新。"),
     "propose_brief": "建议修改项目纲要（写完整的新纲要和理由），主持人决定。",
@@ -738,7 +739,8 @@ def format_remote_files(items: list[dict[str, Any]], handed: dict[str, str] | No
         lines.append(f"- 要平台上的工具读某个文件：`{MCP_PREFIX}export_file`（写它的 sha256）拿一条短期链接或平台的 file_id。")
     lines.append("- 要发文件：先 `POST /mcp/remote/files?name=<文件名>`（请求体就是内容）拿 file_id，"
                  "再用 send_file(file_id=…) 发给对话里的人（委托任务里就是随交付交给委托方），"
-                 "或写进 delegate 的 attachments（每行一个 file_id）转交给你委托的成员。"
+                 "或写进 delegate 的 attachments（每行一个 file_id）转交给你委托的成员；"
+                 "要放进项目资料，用 publish_file(file_id=…, name=…)（也可以写上面列出的附件的 sha256）。"
                  + ("你的平台在回复里报出的文件，Matrix 会自动取回、附在这一轮的回复上。" if emit else "")
                  + ("你在最终回复里写出的平台文件 id（这一轮新产出的）也会被取回附上：要发的文件写出它的 id 即可，"
                     "不要写你并不想发出的文件 id。" if scan else ""))

@@ -234,9 +234,11 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "工作目录里的相对路径；是目录时打成一个 zip 发布"},
+                "file_id": {"type": "string",
+                            "description": ("代替 path（外部平台 Agent 用）：这一轮暂存的文件（/mcp/remote/files 或 fetch_file 返回的 "
+                                            "file_id，stg_ 开头），或这一轮拿得到的附件的 sha256")},
                 "name": {"type": "string", "description": "可选：在档案里的文件名，可以带目录，如 设计/方案.md"},
             },
-            "required": ["path"],
             "additionalProperties": False,
         },
     },
