@@ -6,7 +6,7 @@
 看板、用户任务与委托（任务全览：人交给 Agent 的任务、委托树、各 Agent 的进展与工具调用）在 [task-tracking-api.md](task-tracking-api.md)。
 
 Matrix 没有单独的“开放接口”：业务系统调的就是网页自己用的 `/api/*`，**每次请求等同某个用户本人**，
-他在网页上能做什么、看到什么，接口就能做什么、看到什么（不变量 13）。所以没有应用、令牌、系统账号这些概念。
+通常按这个用户的权限执行（不变量 13）；添加项目资料链接是例外：只要求调用鉴权通过，不检查项目权限，见第三节的 `POST /api/projects/{project_id}/refs`。没有应用、令牌、系统账号这些概念。
 
 ## 一、鉴权
 
@@ -84,7 +84,7 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 |---|---|
 | [用户](#1-用户) | `GET /api/me`、`GET /api/network` |
 | [Agent](#2-agent) | `POST /api/agents`、`PATCH /api/agents/{agent_id}`、`DELETE /api/agents/{agent_id}`、`GET /api/models`、`GET /api/public-agents` |
-| [项目](#3-项目) | `POST /api/projects`、`GET /api/projects/{project_id}`、`PATCH /api/projects/{project_id}`、`DELETE /api/projects/{project_id}`、`POST /api/projects/{project_id}/members`、`DELETE /api/projects/{project_id}/members/{agent_id}` |
+| [项目](#3-项目) | `POST /api/projects`、`GET /api/projects/{project_id}`、`PATCH /api/projects/{project_id}`、`DELETE /api/projects/{project_id}`、`POST /api/projects/{project_id}/members`、`DELETE /api/projects/{project_id}/members/{agent_id}`、`POST /api/projects/{project_id}/refs` |
 | [参与者](#4-参与者邀请与接受) | `POST /api/projects/{project_id}/invitations`、`POST /api/projects/{project_id}/invitation`、`POST /api/projects/{project_id}/leave`、`DELETE /api/projects/{project_id}/participants/{user_id}` |
 | [项目会话与私聊](#5-项目会话与私聊) | `POST /api/projects/{project_id}/sessions`、`GET /api/projects/{project_id}/sessions`、`PATCH /api/sessions/{conv_id}`、`DELETE /api/conversations/{conv_id}`、`POST /api/conversations` |
 | [消息](#6-消息与附件) | `POST /api/conversations/{conv_id}/messages`、`GET /api/conversations/{conv_id}`、`POST /api/conversations/{conv_id}/attachments`、`GET /api/conversations/{conv_id}/attachments/{sha}`、`POST /api/conversations/{conv_id}/seats/{agent_id}/stop`、`POST /api/questions/{question_id}` |
@@ -477,6 +477,24 @@ curl -X PATCH $MATRIX/api/projects/prj-2ed74cc5 $AUTH -H "Content-Type: applicat
 **返回** 200：项目对象。
 
 **错误**：409 `… 不在项目里`；409 `… 不是你的 Agent，只有它的所有者或主持人能把它移出`。
+
+#### `POST /api/projects/{project_id}/refs`：添加资料链接
+
+调用鉴权保持不变，但不做项目权限校验：任何已登录用户知道项目 id 即可调用，不要求主持、加入项目或有自己的 Agent，邀请尚未接受、已退出也不影响添加。只保存引用，位置可以是 URL 或路径，不抓取内容、不授予外部访问权限。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | string，1–120 | 是 | 资源名称，去掉两端空白后不能为空 |
+| `location` | string，1–500 | 是 | 链接或路径，去掉两端空白后不能为空 |
+| `note` | string，≤500 | 否（`""`） | 说明 |
+
+**返回** 200：`{"ref": {"id": "ref-…", "name": "…", "location": "…", "note": "…", "connector_id": "", "tab": false}}`。只返回这次新增的引用，不返回项目详情或原有链接。每次调用新增一条引用；档案日志与群聊事件记录实际添加者。
+
+**错误**：401（未登录或鉴权失败）；404（项目不存在）；409（名称或位置全为空白）；422（缺字段或超长）。
+
+删除链接、指定连接器与设为标签仍只允许主持人；读取项目的权限保持原样。网页上的添加入口仍只给主持人显示，其余用户通过此接口添加。
 
 ### 4. 参与者：邀请与接受
 

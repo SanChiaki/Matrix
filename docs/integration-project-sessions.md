@@ -7,6 +7,8 @@
 
 每个接口的请求参数、返回字段、错误码见 [api-for-business-systems.md](api-for-business-systems.md) 第三节（按接口逐个列出）；这里只写这两个场景要用的，示例里的返回只摘了关键字段。
 
+向项目资料添加链接用 `POST /api/projects/{project_id}/refs`，请求体 `{name, location, note?}`；保留调用鉴权，不检查项目权限，项目外、邀请尚未接受或已退出的用户也能添加。成功只返回新增引用 `{ref: {id, name, location, note, connector_id, tab}}`，不返回项目详情。项目不存在返回 404，未登录返回 401；字段限制见接口清单的“添加资料链接”。
+
 以前用“外部应用”（`mat_` 令牌、`/open/v1/*`、`/svc/*`）或“项目服务”接入的，先看文末的[概念怎么换](#概念怎么换)起的迁移说明；逐个接口的请求体、响应体与字段映射见 [integration-api-mapping.md](integration-api-mapping.md)。会话接口的完整说明（场景时序、每个接口的权限与错误码）见 [conversation-api.md](conversation-api.md)。
 
 ## 先弄清四件事

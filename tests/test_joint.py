@@ -362,12 +362,12 @@ def test_brief_host_only_suggestions(tmp_path: Path):
     net.decide_suggestion(g.id, gg.suggestions[1].id, True, actor=alice)
     net.decide_suggestion(g.id, gg.suggestions[0].id, False, actor=alice)
     assert gg.brief == "新的目标：只做 B2B" and [s.status for s in gg.suggestions] == ["rejected", "accepted"]
-    # 参与者能记录、撤销决定（人可以撤销 Agent 记录的）；资源引用只有主持人
+    # 参与者能记录、撤销决定（人可以撤销 Agent 记录的），也能添加资源引用
     d = net.record_decision(g.id, "周五前交付", actor=bob)
     net.revoke_decision(g.id, d.id, actor=alice)
     assert d.status == "revoked"
-    with pytest.raises(NetworkError, match="主持人"):
-        net.add_ref(g.id, "P", "~/p", actor=bob)
+    ref = net.add_ref(g.id, "P", "~/p", actor=bob)
+    assert ref in g.refs and ref.location == "~/p"
 
 
 def test_archive_api(tmp_path: Path):
@@ -394,6 +394,63 @@ def test_archive_api(tmp_path: Path):
     assert cb.post(f"/api/projects/{g['id']}/leave").status_code == 200
     assert cb.get(f"/api/projects/{g['id']}").status_code == 404
     assert cb.get(f"/api/projects/{g['id']}/files/a.md").status_code == 404
+
+
+@pytest.mark.parametrize("role", ["host", "participant", "invited", "outsider", "former"])
+def test_any_user_can_add_ref_via_api_without_reading_project(tmp_path: Path, role: str):
+    """不变量 13、17：添加链接不要求加入项目，只返回新增引用，不泄露原有资料，仍记录实际添加者。"""
+    net = Network(ScriptedRuntime(lambda call: "ok"), tmp_path, seed=False)
+    host, writer = users(net, "host@x.io", "writer@x.io")
+    h = client(net, "host@x.io")
+    project = net.create_project("资料", "", [], actor=host)
+    net.set_brief(project.id, "项目内部说明", actor=host)
+    net.add_ref(project.id, "内部链接", "https://private.example.com", actor=host)
+    if role in ("participant", "invited", "former"):
+        net.invite(project.id, "writer@x.io", actor=host)
+    if role in ("participant", "former"):
+        net.respond_invitation(project.id, True, actor=writer)
+    if role == "former":
+        net.leave_project(project.id, actor=writer)
+    actor = host if role == "host" else writer
+    email = "host@x.io" if role == "host" else "writer@x.io"
+    caller = client(net, email)
+    path = f"/api/projects/{project.id}/refs"
+    body = {"name": "需求文档", "location": "https://docs.example.com/prd", "note": "需求说明"}
+    before = project.archive_rev
+    r = caller.post(path, json=body)
+    assert r.status_code == 200, r.text
+    assert set(r.json()) == {"ref"}
+    ref = r.json()["ref"]
+    assert {key: ref[key] for key in body} == body
+    assert "项目内部说明" not in r.text and "private.example.com" not in r.text
+    assert h.get(f"/api/projects/{project.id}").json()["refs"][-1] == ref
+    assert project.archive_rev == before + 1
+    log = [json.loads(line) for line in (net.store.project_dir(project.id).parent / "log.jsonl")
+           .read_text(encoding="utf-8").splitlines()]
+    assert [(e["by_user"], e["ref"]) for e in log if e.get("ref") == ref["id"]] == [(actor, ref["id"])]
+    assert any(f"{email} 引用了资源「需求文档」" in m.text
+               for m in net.project_chat(project.id, actor=host).messages)
+    if role in ("invited", "outsider", "former"):
+        assert caller.get(f"/api/projects/{project.id}").status_code == 404
+        assert caller.delete(f"{path}/{ref['id']}").status_code == 404
+    elif role == "participant":
+        assert caller.delete(f"{path}/{ref['id']}").status_code == 409
+    assert caller.post("/api/projects/prj-missing/refs", json=body).status_code == 404
+    assert len(project.refs) == 2
+
+
+def test_add_ref_still_requires_authentication(tmp_path: Path):
+    """添加链接取消项目权限校验，但保留调用鉴权，未登录不能写入。"""
+    from fastapi.testclient import TestClient
+    from matrix.server import create_app
+
+    net = Network(ScriptedRuntime(lambda call: "ok"), tmp_path, seed=False)
+    host, = users(net, "host@x.io")
+    project = net.create_project("资料", "", [], actor=host)
+    r = TestClient(create_app(net)).post(f"/api/projects/{project.id}/refs",
+                                       json={"name": "文档", "location": "https://example.com"})
+    assert r.status_code == 401
+    assert project.refs == [] and project.archive_rev == 0
 
 
 def test_project_files_report_last_updater(tmp_path: Path):

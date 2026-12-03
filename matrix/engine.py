@@ -497,7 +497,7 @@ class Network:
         return actor is None or (g is not None and g.owner_id in (None, actor))
 
     def hosted_project(self, project_id: str, actor: str | None) -> Project:
-        """只有所有者 / 主持人能做的操作（改名、纲要、资源引用、邀请、删除）。"""
+        """只有所有者 / 主持人能做的操作（改名、纲要、移除资源引用、邀请、删除）。"""
         g = self.visible_project(project_id, actor)
         if not self.hosts(g, actor):
             raise NetworkError("只有主持人能这样做")
@@ -1049,15 +1049,16 @@ class Network:
 
     def add_ref(self, project_id: str, name: str, location: str, note: str = "",
                 actor: str | None = None) -> ResourceRef:
+        """添加资源引用不检查项目权限；HTTP 层保持调用鉴权，记录实际操作人（不变量 17）。"""
         if not name.strip() or not location.strip():
             raise NetworkError("资源名称与位置不能为空")
         with self._lock:
-            g = self.hosted_project(project_id, actor)
+            g = self._project(project_id)
             ref = ResourceRef(id=new_id("ref"), name=name.strip()[:120], location=location.strip()[:500],
                               note=note.strip()[:500])
             g.refs.append(ref)
             self._archive_changed(g, "ref.add", by_user=actor, ref=ref.id)
-        self._archive_saved(g, f"主持人引用了资源「{ref.name}」")
+        self._archive_saved(g, f"{self._email(actor)} 引用了资源「{ref.name}」")
         return ref
 
     def add_link(self, project_id: str, name: str, url: str, note: str = "", agent_id: str | None = None,

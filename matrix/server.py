@@ -17,6 +17,7 @@ import shutil
 import sys
 import time
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
@@ -1195,8 +1196,8 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
 
     @app.post("/api/projects/{project_id}/refs")
     def add_ref(project_id: str, body: RefIn, user: Me) -> dict:
-        network.add_ref(project_id, body.name, body.location, body.note, actor=user.id)
-        return network.project_detail(project_id, actor=user.id)
+        ref = network.add_ref(project_id, body.name, body.location, body.note, actor=user.id)
+        return {"ref": asdict(ref)}
 
     @app.delete("/api/projects/{project_id}/refs/{ref_id}")
     def remove_ref(project_id: str, ref_id: str, user: Me) -> dict:

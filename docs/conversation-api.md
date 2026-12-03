@@ -5,11 +5,13 @@
 照步骤接入（建项目、定默认 Agent、邀请）见 [integration-project-sessions.md](integration-project-sessions.md)；
 从旧接口搬过来的对照见 [integration-api-mapping.md](integration-api-mapping.md)；看板、用户任务与委托树见 [task-tracking-api.md](task-tracking-api.md)。
 
+项目资料链接通过 `POST /api/projects/{project_id}/refs` 添加（`{name, location, note?}`，只返回新增引用 `{ref: {id, name, location, note, connector_id, tab}}`）。保留调用鉴权，不检查项目权限，项目外、邀请尚未接受或已退出的用户也能添加；项目不存在返回 404，未登录返回 401。完整字段与错误码见上述项目接口文档。
+
 ## 一、公共约定
 
 ### 1.1 鉴权：替谁调
 
-业务系统的**后端**替某个用户调，每次请求都等同那个用户本人（不变量 13）：他在网页上能看到、能做的，接口就能看到、能做。
+业务系统的**后端**替某个用户调，每次请求都等同那个用户本人（不变量 13），通常按这个用户的权限执行；添加项目资料链接只要求调用鉴权通过，不检查项目权限。
 没有应用令牌，也没有 scope。
 
 | 请求头 | 必填 | 说明 |

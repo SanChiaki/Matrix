@@ -26,6 +26,10 @@
   主持人可上传（多选或拖进列表；任何类型，单个不超过 `FILE_LIMIT` 100 MB，与 Agent 的 `publish_file` 同一个上限；同名覆盖前确认）、删除。
   上传接口 `POST /api/projects/<id>/files?name=<路径>` 的请求体就是文件内容（不用 multipart，同对话附件），字节原样存下；
   也收 JSON `{name, content}`（文本，给脚本用）。插件页面的 `archive.file` 仍只返回文本文件的内容。资料标签下半部分列出链接，可复制位置，主持人增删。
+  添加链接接口 `POST /api/projects/<id>/refs` 保留调用鉴权，不检查调用者是否主持、参与或能看到项目；任何已登录用户知道项目 id 即可添加，包括项目外、邀请尚未接受与已退出的人。请求体是 `{name, location, note?}`，
+  成功只返回新增引用 `{ref: {id, name, location, note, connector_id, tab}}`，不返回项目详情或原有链接。`name` 最多 120 字、`location` 最多 500 字且均不能为空，`note` 可选、最多 500 字；位置可以是 URL 或路径，只保存引用、不抓取内容或授予外部访问权限。
+  未登录返回 401；项目不存在返回 404。每次添加记录实际用户（`ref.add.by_user`），群聊事件也显示实际操作人。
+  删除链接、指定连接器与设为标签仍由主持人操作；网页上的添加入口仍只给主持人显示。
   “更新人”来自 `log.jsonl` 里最近一次 `file.publish`（`project_files` 返回 `by_agent` / `by_user`；移动、删除跟着改），不另存字段。
 
 ## 目录层级
