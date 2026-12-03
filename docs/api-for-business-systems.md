@@ -1040,7 +1040,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | `public.updated` | 网页用 | 公共 Agent 的申请、批准、撤回有变化 | 它的所有者和维护人 | `agent_id` | `{"agent_id": "agent-pub01"}` |
 | `device.connected` | 稳定 | 这个用户的一台设备连上了 | 设备的所有者 | `device_id`、`runtime`（设备上连接器报告的运行时名字） | `{"device_id": "dev-3f9a", "runtime": "matrix-connect"}` |
 | `device.disconnected` | 稳定 | 这个用户的一台设备断开了 | 设备的所有者 | `device_id` | `{"device_id": "dev-3f9a"}` |
-| `remote.upload_failed` | 网页用 | 外部平台 Agent 往平台传文件失败 | 看得到这个对话的人（这一轮读过某人不该看的资料时那个人收不到），另加这个 Agent 的所有者和维护人 | `agent_id`、`platform`、`error`（错误类型名，不带原文）、`context_id`、`reply_to` | `{"agent_id": "agent-rmt01", "platform": "corp", "error": "TimeoutError", "context_id": "conv-1/agent-rmt01", "reply_to": ["msg-0b850190"]}` |
+| `remote.upload_failed` | 网页用 | 外部平台 Agent 往平台传文件失败 | 看得到这个对话的人（这一轮读过某人不该看的资料时那个人收不到），另加这个 Agent 的所有者和维护人：看不到这个对话的维护人只拿到 `agent_id`、`platform`、`error` / `mode`（没有 `context_id`、`reply_to`） | `agent_id`、`platform`、`error`（错误类型名，不带原文）、`context_id`、`reply_to` | `{"agent_id": "agent-rmt01", "platform": "corp", "error": "TimeoutError", "context_id": "conv-1/agent-rmt01", "reply_to": ["msg-0b850190"]}` |
 | `remote.delete_failed` | 网页用 | 删平台上的文件副本失败 | 这个 Agent 的所有者和维护人 | `agent_id`、`platform`、`error` | `{"agent_id": "agent-rmt01", "platform": "corp", "error": "HTTPError"}` |
 | `remote.files_fallback` | 网页用 | 驱动不支持平台配的传文件方式（`mode`：`upload` / `url`），改让平台自己来取 | 同 `remote.upload_failed` | `agent_id`、`platform`、`mode`、`context_id`、`reply_to` | `{"agent_id": "agent-rmt01", "platform": "corp", "mode": "upload", "context_id": "conv-1/agent-rmt01", "reply_to": ["msg-0b850190"]}` |
 | `remote.refused` | 网页用 | 平台用陌生会话（不是 Matrix 发起的，或那一轮已经结束）回调，被拒 | 同上 | `agent_id`、`reason` | `{"agent_id": "agent-rmt01", "reason": "unknown_session"}` |
