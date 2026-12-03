@@ -517,8 +517,31 @@ class ImBindingPatch(BaseModel):
     push: bool | None = None
 
 
+class ScheduleIn(BaseModel):
+    """新建一个个人定时（docs/scheduled-tasks.md）：cron / at / after_minutes 三选一。"""
+    title: str = Field(max_length=60)
+    instruction: str = Field(max_length=2000)
+    cron: str = ""
+    at: float | None = None
+    after_minutes: int | None = None
+    tz: str = Field("", max_length=64)
+    end_at: float | None = None
+    agent_id: str | None = None          # 执行的 Agent（自己的）；不填是自己的助理
+    conversation: str = "new"            # 推送会话：new（新开一个，默认）| main（私聊主会话）| 和它的某个私聊会话 id
+
+
 class SchedulePatch(BaseModel):
-    enabled: bool
+    """只改给了的字段。"""
+    enabled: bool | None = None
+    title: str | None = Field(None, max_length=60)
+    instruction: str | None = Field(None, max_length=2000)
+    cron: str | None = None
+    at: float | None = None
+    after_minutes: int | None = None
+    tz: str | None = Field(None, max_length=64)
+    end_at: float | None = None
+    agent_id: str | None = None
+    conversation: str | None = None
 
 
 class ConversationIn(BaseModel):
@@ -1731,10 +1754,23 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
     def list_schedules(user: Me) -> list:
         return network.schedules(user.id)
 
+    @app.post("/api/schedules")
+    def create_schedule(body: ScheduleIn, user: Me) -> dict:
+        return network.create_schedule(user.id, body.title, body.instruction, cron=body.cron, at=body.at,
+                                       after_minutes=body.after_minutes, tz=body.tz, end_at=body.end_at,
+                                       agent_id=body.agent_id, conversation=body.conversation)
+
+    @app.get("/api/schedules/preview")
+    def preview_schedule(cron: str, user: Me, tz: str = "", n: int = 3) -> list:
+        return network.schedule_preview(cron, tz, n)
+
+    @app.get("/api/schedules/{schedule_id}/runs")
+    def schedule_runs(schedule_id: str, user: Me, limit: int = 50) -> list:
+        return network.schedule_runs(schedule_id, actor=user.id, limit=limit)
+
     @app.patch("/api/schedules/{schedule_id}")
     def update_schedule(schedule_id: str, body: SchedulePatch, user: Me) -> dict:
-        network.set_schedule_enabled(schedule_id, body.enabled, actor=user.id)
-        return {"ok": True}
+        return network.update_schedule(schedule_id, body.model_dump(exclude_unset=True), actor=user.id)
 
     @app.delete("/api/schedules/{schedule_id}")
     def delete_schedule(schedule_id: str, user: Me) -> dict:

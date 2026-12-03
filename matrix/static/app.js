@@ -1291,6 +1291,7 @@ const ICON = {
   lock: svgIcon('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
   move: svgIcon('<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>'),
   plug: svgIcon('<path d="M9 2.5v4M15 2.5v4"/><path d="M6 6.5h12v4a6 6 0 0 1-12 0z"/><path d="M12 16.5v5"/>'),
+  edit: svgIcon('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>'),
 };
 const fileIcon = (ext) => `<span class="file-ico ${FILE_KIND[ext] || "other"}">${ICON.file}</span>`;
 const pathUrl = (p) => String(p).split("/").map(encodeURIComponent).join("/");  // 资料可以在目录里：每一段分别编码
@@ -1379,7 +1380,8 @@ function hostChat(where) {
   th.scrollTop = top;  // 挪动节点会丢滚动位置
 }
 function parkChat(close = false) {
-  if (close) $(".chat-side").classList.remove("open");
+  // 只在从项目页挪回来时收起；对话视图里每次重画（比如新建定时后刷新）不该把开着的面板关掉
+  if (close && $(".thread-col").parentElement !== $("#view-chats")) $(".chat-side").classList.remove("open");
   hostChat($("#view-chats"));
 }
 function projectConvId(g) {
@@ -3253,8 +3255,10 @@ function renderMembers() {
   if (c.kind === "dm" && c.is_home) {
     const a = agent(c.agent_id);
     if (!setHtml(box, `${a ? `<ul class="member-list">${row(a, "", "你的助理")}</ul>` : ""}
-      <h3>定时</h3><ul class="member-list sched-list">${schedulesHtml()}</ul><p class="error sched-error" role="alert"></p>
-      <p class="hint">定时只唤醒你自己的助理，到点后它在这里回复你；没有新情况就不打扰。在这里说一句就能建，比如“每个工作日早上 8 点给我早报”。</p>
+      <div class="sched-head"><h3>定时</h3><button type="button" class="ghost sm" data-sched-new>新建定时</button></div>
+      <ul class="member-list sched-list">${schedulesHtml()}</ul><p class="error sched-error" role="alert"></p>
+      <p class="hint">定时只唤醒你自己的 Agent，到点后它在推送会话里回复你（新建的默认给它新开一个会话）；没有新情况就不打扰。
+        也可以在这里说一句让助理建，比如“每个工作日早上 8 点给我早报”。</p>
       <h3 class="im-head">在 IM 里找助理</h3><div class="im-box">${imHtml()}</div><p class="error im-error" role="alert"></p>
       <p class="hint">绑定后在 IM 里和机器人单聊，就是在和助理说话；回复回到 IM。只有你绑定的那个身份说的话会交给助理，别人发给机器人的、群里的都不会。
         网页里说的话不会推到 IM。</p>
@@ -3798,14 +3802,28 @@ async function loadSchedules() {
   if (S.view === "chats" && S.conv?.is_home) renderMembers();
 }
 
+const SCHED_STATUS = { done: "已完成", nothing_new: "没有新情况", error: "出错", failed: "没送达", skipped: "跳过（上一次还在跑）",
+  missed: "错过", delivered: "进行中", pending: "等待" };
+const SCHED_PAUSED = { user: "已停用", failures: "连续失败，已停用", conversation_gone: "推送会话不在了", ended: "已结束" };
+const schedTime = (ts, tz) => {
+  try { return new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", weekday: "short", hour: "2-digit", minute: "2-digit",
+    ...(tz ? { timeZone: tz } : {}) }).format(new Date(ts * 1000)); } catch { return new Date(ts * 1000).toLocaleString(); }
+};
+
 function schedulesHtml() {
   if (!S.schedules) { loadSchedules(); return '<li class="empty">加载中…</li>'; }
-  return S.schedules.map((x) => `<li><span class="m-body"><span class="n">${esc(x.title)}</span>
-      <span class="s">${esc(x.when)} · ${esc(x.by)}${x.agent_id !== S.me?.assistant_id ? ` · 唤醒 ${esc(x.agent_name)}` : ""}${x.error ? ` · ${esc(x.error)}` : ""}</span></span>
+  return S.schedules.map((x) => {
+    const state = x.enabled ? (x.next_run_at ? `下次 ${schedTime(x.next_run_at, x.tz)}` : "") : (SCHED_PAUSED[x.paused_reason] || "已停用");
+    const last = x.last_run ? ` · 上次${SCHED_STATUS[x.last_run.status] ? `：${SCHED_STATUS[x.last_run.status]}` : ""}` : "";
+    const where = x.conversation?.missing ? " · 推送会话不在了" : x.conversation?.primary || !x.conversation_id ? "" : ` · 在「${esc(x.conversation.title)}」`;
+    return `<li><span class="m-body"><span class="n">${esc(x.title)}</span>
+      <span class="s">${esc(x.when)} · ${esc(x.by)}${x.agent_id !== S.me?.assistant_id ? ` · 唤醒 ${esc(x.agent_name)}` : ""}${where}</span>
+      <span class="s">${esc(state)}${last}${x.error ? ` · ${esc(x.error)}` : ""}</span></span>
       <label class="switch"><input type="checkbox" data-sched="${esc(x.id)}" ${x.enabled ? "checked" : ""}> 启用</label>
+      <button type="button" class="ghost icon sm" data-sched-edit="${esc(x.id)}" aria-label="修改定时 ${esc(x.title)}" title="修改">${ICON.edit}</button>
       <button type="button" class="ghost icon sm rm" data-sched-del="${esc(x.id)}" aria-label="删除定时 ${esc(x.title)}" title="删除">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 8h8"/></svg></button></li>`).join("")
-    || '<li class="empty">还没有定时</li>';
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 8h8"/></svg></button></li>`;
+  }).join("") || '<li class="empty">还没有定时</li>';
 }
 
 function bindSchedules(box) {
@@ -3818,6 +3836,112 @@ function bindSchedules(box) {
     if (!confirm("删除这个定时？删了就不会再到点。")) return;
     try { await api(`/api/schedules/${b.dataset.schedDel}`, { method: "DELETE" }); await loadSchedules(); } catch (e) { err(e); }
   }));
+  $("[data-sched-new]", box)?.addEventListener("click", () => editSchedule(null));
+  box.querySelectorAll("[data-sched-edit]").forEach((b) => b.addEventListener("click", () =>
+    editSchedule(S.schedules?.find((x) => x.id === b.dataset.schedEdit) || null)));
+}
+
+// 定时的时间：表单里的几种常见写法 ↔ 五段 cron
+const SCHED_KINDS = [["daily", "每天"], ["weekdays", "工作日"], ["weekly", "每周"], ["monthly", "每月"], ["hourly", "每小时"],
+  ["minutes", "每隔几分钟"], ["once", "一次"], ["cron", "自定义 cron"]];
+function cronFromForm(f) {
+  const [h, m] = (f.sched_time.value || "09:00").split(":").map((x) => Number(x));
+  switch (f.sched_kind.value) {
+    case "daily": return `${m} ${h} * * *`;
+    case "weekdays": return `${m} ${h} * * 1-5`;
+    case "weekly": return `${m} ${h} * * ${f.sched_dow.value}`;
+    case "monthly": return `${m} ${h} ${f.sched_dom.value || 1} * *`;
+    case "hourly": return `${f.sched_minute.value || 0} * * * *`;
+    case "minutes": { const n = Math.max(1, Number(f.sched_every.value) || 1); return n === 1 ? "* * * * *" : `*/${n} * * * *`; }
+    case "cron": return f.sched_cron.value.trim();
+    default: return "";
+  }
+}
+function formFromCron(cron) {
+  const p = (cron || "").split(" "), num = (x) => /^\d+$/.test(x);
+  const time = num(p[0]) && num(p[1]) ? `${p[1].padStart(2, "0")}:${p[0].padStart(2, "0")}` : "09:00";
+  if (p.length !== 5) return { kind: "daily", time };
+  if (num(p[0]) && num(p[1]) && p[3] === "*") {
+    if (p[2] === "*" && p[4] === "*") return { kind: "daily", time };
+    if (p[2] === "*" && p[4] === "1-5") return { kind: "weekdays", time };
+    if (p[2] === "*" && /^[0-7]$/.test(p[4])) return { kind: "weekly", time, dow: p[4] === "7" ? "0" : p[4] };
+    if (num(p[2]) && p[4] === "*") return { kind: "monthly", time, dom: p[2] };
+  }
+  if (p[1] === "*" && p[2] === "*" && p[3] === "*" && p[4] === "*") {
+    if (num(p[0])) return { kind: "hourly", time, minute: p[0] };
+    if (p[0] === "*") return { kind: "minutes", time, every: "1" };
+    if (/^\*\/\d+$/.test(p[0])) return { kind: "minutes", time, every: p[0].slice(2) };
+  }
+  return { kind: "cron", time, cron };
+}
+const localInput = (ts) => { const d = new Date(ts * 1000); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+
+function editSchedule(x) {
+  let dlg = $("#sched-edit");
+  if (!dlg) { dlg = Object.assign(document.createElement("dialog"), { id: "sched-edit", className: "preview confirm-card sched-dlg" }); document.body.append(dlg); }
+  const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  const mine = (S.snap?.agents || []).filter((a) => a.owner_id === S.me?.id);
+  const init = x ? (x.cron ? formFromCron(x.cron) : { kind: "once", time: "09:00" }) : { kind: "weekdays", time: "09:00" };
+  const opt = (v, t, on) => `<option value="${esc(v)}" ${on ? "selected" : ""}>${esc(t)}</option>`;
+  const agentId = x?.agent_id || S.me?.assistant_id;
+  dlg.innerHTML = `<form method="dialog" class="preview-card sched-form" aria-labelledby="se-title">
+    <h2 id="se-title">${x ? `修改定时「${esc(x.title)}」` : "新建定时"}</h2>
+    <div class="field"><label for="se-title-in">名字</label><input id="se-title-in" name="sched_title" maxlength="60" required value="${esc(x?.title || "")}" placeholder="周报"></div>
+    <div class="field"><label for="se-instr">到点时让它做什么</label><textarea id="se-instr" name="sched_instruction" rows="3" maxlength="2000" required
+      placeholder="整理我参与的各项目这周的进展，按项目列出">${esc(x?.instruction || "")}</textarea></div>
+    <div class="field"><label for="se-kind">什么时候</label><div class="sched-when">
+      <select id="se-kind" name="sched_kind">${SCHED_KINDS.map(([v, t]) => opt(v, t, v === init.kind)).join("")}</select>
+      <select name="sched_dow" aria-label="周几" data-for="weekly">${[1, 2, 3, 4, 5, 6, 0].map((d) => opt(d, `周${"日一二三四五六"[d]}`, String(d) === (init.dow || "1"))).join("")}</select>
+      <input name="sched_dom" type="number" min="1" max="31" value="${esc(init.dom || "1")}" aria-label="几号" data-for="monthly">
+      <input name="sched_time" type="time" value="${esc(init.time)}" aria-label="几点" data-for="daily weekdays weekly monthly">
+      <input name="sched_minute" type="number" min="0" max="59" value="${esc(init.minute || "0")}" aria-label="第几分" data-for="hourly">
+      <input name="sched_every" type="number" min="1" max="1440" value="${esc(init.every || "30")}" aria-label="每隔几分钟" data-for="minutes">
+      <input name="sched_at" type="datetime-local" value="${x?.at ? localInput(x.at) : ""}" aria-label="到点时间" data-for="once">
+      <input name="sched_cron" value="${esc(init.cron || "")}" placeholder="分 时 日 月 周" aria-label="cron" data-for="cron">
+    </div></div>
+    <div class="field"><label for="se-tz">时区</label><input id="se-tz" name="sched_tz" list="se-tzs" value="${esc(x ? x.tz : browserTz)}" placeholder="空 = 服务器时间">
+      <datalist id="se-tzs">${[browserTz, "Asia/Shanghai", "UTC", "America/New_York", "Europe/London"].filter(Boolean).map((z) => `<option value="${esc(z)}">`).join("")}</datalist></div>
+    <p class="muted small sched-preview" aria-live="polite"></p>
+    <div class="field"><label for="se-end">结束时间（可空）</label><input id="se-end" name="sched_end" type="datetime-local" value="${x?.end_at ? localInput(x.end_at) : ""}"></div>
+    <div class="field"><label for="se-agent">叫谁做</label><select id="se-agent" name="sched_agent">${mine.map((a) => opt(a.id, a.id === S.me?.assistant_id ? `${a.name}（你的助理）` : a.name, a.id === agentId)).join("")}</select></div>
+    <div class="field"><label for="se-conv">结果放在哪</label><select id="se-conv" name="sched_conv">
+      ${x ? opt("keep", x.conversation?.primary || !x.conversation_id ? "照旧：和它的私聊主会话" : `照旧：「${x.conversation?.title || "原来的会话"}」`, true) : ""}
+      ${opt("new", "新开一个会话", !x)}${opt("main", "和它的私聊主会话", false)}</select></div>
+    <p class="error" role="alert"></p>
+    <div class="actions"><button type="button" class="ghost" data-cancel>取消</button><button type="submit" value="ok">${x ? "保存" : "新建"}</button></div></form>`;
+  const f = $("form", dlg);
+  $("[data-cancel]", f).addEventListener("click", () => dlg.close());
+  const sync = () => { f.querySelectorAll("[data-for]").forEach((el) => { el.hidden = !el.dataset.for.split(" ").includes(f.sched_kind.value); }); };
+  let seq = 0;
+  const preview = async () => {
+    const box = $(".sched-preview", f), cron = cronFromForm(f), tz = f.sched_tz.value.trim(), my = ++seq;
+    if (f.sched_kind.value === "once" || !cron) { box.textContent = ""; return; }
+    try {
+      const next = await api(`/api/schedules/preview?cron=${encodeURIComponent(cron)}&tz=${encodeURIComponent(tz)}`);
+      if (my === seq) box.textContent = next.length ? `接下来：${next.map((t) => schedTime(t, tz)).join("；")}` : "这个时间永远不会到点";
+    } catch (e) { if (my === seq) box.textContent = e.message; }
+  };
+  sync(); preview();
+  f.addEventListener("change", () => { sync(); preview(); });
+  f.addEventListener("input", (e) => { if (e.target.name === "sched_cron" || e.target.name === "sched_tz") preview(); });
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const once = f.sched_kind.value === "once";
+    const at = once && f.sched_at.value ? new Date(f.sched_at.value).getTime() / 1000 : null;
+    const body = { title: f.sched_title.value.trim(), instruction: f.sched_instruction.value.trim(), tz: f.sched_tz.value.trim(),
+      end_at: f.sched_end.value ? new Date(f.sched_end.value).getTime() / 1000 : null,
+      agent_id: f.sched_agent.value || null, conversation: f.sched_conv.value, ...(once ? { at } : { cron: cronFromForm(f) }) };
+    if (once && !at) { $(".error", f).textContent = "选一个到点时间"; return; }
+    if (x && body.conversation === "keep") delete body.conversation;
+    if (x && x.cron && body.cron === x.cron) delete body.cron;
+    if (x && !x.cron && once && at === x.at) delete body.at;
+    try {
+      await api(x ? `/api/schedules/${x.id}` : "/api/schedules", { method: x ? "PATCH" : "POST", body });
+      dlg.close("ok"); await loadSchedules();
+    } catch (err) { $(".error", f).textContent = err.message; }
+  });
+  dlg.showModal();
+  f.sched_title.focus();
 }
 
 function delegBtn(t, child) {

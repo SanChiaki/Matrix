@@ -476,6 +476,7 @@ class Conversation:
     status: str = "idle"                 # idle | thinking（有席位在跑一轮）| waiting（有进行中的委托）
     archived: bool = False
     primary: bool = False                # 私聊：这个（用户, Agent）的主会话（不能归档、删除；POST /api/conversations 不带 new 时返回它）
+    routine_id: str = ""                 # 私聊：给某个定时任务新开的推送会话（docs/scheduled-tasks.md 4.2）
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     # 跨平台的文件（docs/files-across-platforms.md）：多轮里反复提到的同一个文件 id 指哪份附件
@@ -763,26 +764,58 @@ class Held:
 
 
 @dataclass
-class Schedule:
-    """主人的一个定时：到点往那个 Agent 的私聊（助理对话）收件箱投一条，唤醒它跑一轮（不变量 21）。
-    定时轮次没有人的新消息，不能登记用户任务。cron 与 at 二选一：cron 是五段（本地时间），at 是一次性的到点时间。"""
+class Routine:
+    """一个定时任务（docs/scheduled-tasks.md）：到点让执行 Agent 在推送会话里跑一轮。R1 只有个人定时（scope=personal）：
+    只属于主人、只唤醒他自己的 Agent（不变量 21），落在和它的私聊主会话或另开的私聊会话。定时轮次没有人的新消息，不能登记用户任务。
+    cron 与 at 二选一：cron 是五段（按 tz，空 = 部署默认时区），最低间隔 1 分钟；at 是一次性的到点时间。
+    存储键沿用 schedules（state.json 与数据库里都是），旧数据缺的字段取默认值。"""
 
     id: str
-    owner_id: str
-    agent_id: str
+    owner_id: str                        # 个人定时：创建人，也是唯一的推送人
+    agent_id: str                        # 执行 Agent，可改
     title: str
     instruction: str                     # 到点时交给 Agent 的话
     cron: str = ""
     at: float | None = None
+    tz: str = ""                         # IANA 时区，如 Asia/Shanghai；空 = 部署默认（服务器本地时间）
+    end_at: float | None = None          # 可选结束时间：过了就停用
+    catch_up: bool = True                # 停机错过的，在宽限内补最近一次
+    scope: str = "personal"              # personal（R1 只有这一种）| project（R2）
+    conversation_id: str = ""            # 推送会话：空 = 和执行 Agent 的私聊主会话；否则是和它另开的私聊会话
     enabled: bool = True
-    created_by: str = "user"             # user（主人说的，或注册时的默认早报）
-    last_minute: int | None = None       # 同一分钟不重复触发
+    paused_reason: str = ""              # 空 | user | failures | conversation_gone | ended
+    created_by: str = "user"             # user（人在界面上建的）| signup（注册时的默认早报）| 建它的 Agent 的 id
+    last_due: float | None = None        # 最近一次处理过的到点时间（触发、跳过或记为错过）：同一次到点只处理一次
     last_fired: float | None = None
-    day: str = ""                        # fires_today 计数的日期（本地 YYYY-MM-DD）
-    fires_today: int = 0
-    failures: int = 0                    # 连续没送达（席位停着）的次数，到 3 次自动停用
+    failures: int = 0                    # 连续失败（没送达、那一轮出错）的次数，到 3 次自动停用
     error: str = ""
+    revision: int = 1                    # 改指令、时间、执行 Agent、推送会话都 +1
     created_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+Schedule = Routine  # 旧名字：引擎、存储、测试里还在用
+
+
+@dataclass
+class RoutineRun:
+    """定时任务的一次到点（docs/scheduled-tasks.md 3.2）。同一个定时同一个到点时间只有一条。
+    插件的定时触发也记：routine_id 是 plugin:<项目>:<插件>:<触发 key>。"""
+
+    id: str
+    routine_id: str
+    owner_id: str                        # 谁能看：个人定时的主人；插件触发为空（随项目可见性，R3 再开接口）
+    scheduled_for: float                 # 本该到点的时间
+    revision: int = 1
+    fired_at: float | None = None
+    status: str = "pending"              # pending | delivered | skipped | missed | failed | done | nothing_new | error
+    reason: str = ""
+    agent_id: str = ""                   # 这次叫到的 Agent
+    conversation_id: str = ""            # 这次的推送会话
+    catch_up: bool = False               # 是停机后补的那一次
+    finished_at: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

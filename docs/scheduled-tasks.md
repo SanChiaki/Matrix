@@ -482,11 +482,13 @@ GET    /api/routines/preview?cron=&tz=             接下来 3 次到点，给�
 
 | 期 | 内容 | 验收 |
 | --- | --- | --- |
-| R1 | `Routine` / `RoutineRun`、调度器（`next_run_at`、时区、1 分钟、重叠、补跑、记录）；个人定时迁过来、插件触发接进调度（3.3）；`POST /api/schedules` 与“助理与定时”的新建表单 | `test_assistant.py`、`test_plugins.py` 原样全过；在“助理与定时”里建一个早报以外的定时跑通 |
+| R1 ✅ | `Routine` / `RoutineRun`、调度器（`next_run_at`、时区、1 分钟、重叠、补跑、记录）；个人定时迁过来、插件触发接进调度（3.3）；`POST /api/schedules` 与“助理与定时”的新建表单 | `test_assistant.py`、`test_plugins.py` 原样全过；在“助理与定时”里建一个早报以外的定时跑通 |
 | R2 | 项目定时：执行者（Agent 或角色）、推送人、推送会话（`routine` 会话）、群聊定时消息、失效与修复、执行 Agent 所有者的暂停与拿掉；不变量 29 | 第 13 节的身份、角色、可见性、失效、权限测试 |
 | R3 | 侧栏“定时任务”视图（列表、筛选、详情、表单、预览）；项目页入口 | 手动在共享项目里建一个按角色叫人、推送给两个人的周报定时跑通 |
 | R4 | Agent 工具（`schedule` 扩展、`update_schedule`、`wake_me`） | 工具测试 |
 | R5 | 多实例只触发一次（随 control-plane C3） | 两个实例共库只触发一次；杀主后新主不重发 |
+
+R1 实现与上文的出入（2026-12-03）：存储键仍叫 `schedules`（`Schedule = Routine` 别名，旧数据原样加载）；插件触发不建索引用的 `Routine`，只按 `plugin:<插件>:<触发>:<项目>` 记执行记录；`next_run_at` 按需计算、不落库；校验不过返回 409（`NetworkError` 的统一映射），不是 400。实现说明见 [reference/assistant.md](reference/assistant.md)，测试 `tests/test_routines.py`。
 
 ## 15. 待定
 

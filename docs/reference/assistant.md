@@ -46,12 +46,21 @@
 
 ## 定时：只属于主人，到点唤醒自己的助理
 
-- `Schedule`（`store.schedules`）：`cron`（五段，复用插件的 `parse_cron` / `cron_due`）或一次性的 `at`；`created_by` 是 `user`、`signup` 或助理。
+- `Routine`（旧名 `Schedule`，仍存在 `store.schedules`）：`cron`（五段，最低每分钟一次）或一次性的 `at`，加时区 `tz`（IANA 名，空 = 服务器本地时间）、
+  结束时间 `end_at`、推送会话 `conversation_id`（空 = 主会话；新建默认新开一个会话，标题“定时：<名字>”）、`catch_up`；`created_by` 是 `user`、`signup` 或助理。
+  设计见 [docs/scheduled-tasks.md](../scheduled-tasks.md)（R1 已实现）。
   助理用 `schedule(title, instruction, cron? | after_minutes?)` 按主人的话建，`list_schedules` / `cancel_schedule` 列出、取消；
-  人在助理对话的“助理与定时”里看到全部、开关、删除（`GET /api/schedules`、`PATCH` / `DELETE /api/schedules/<id>`）。只给主人看。
-- `run_schedules` 在插件触发之后跑到点的定时：同一分钟只触发一次，每个定时每天最多 `schedule_daily` 次，一次性的触发后停用；
-  每人最多 `max_schedules` 个。到点往助理私聊席位的收件箱投 `{"kind": "schedule"}`，提示词写明定时的名字、指令与现在时间。
-  席位停着（上一轮出错）时不投、计失败，连续 3 次停用并在助理对话记一条。
+  人在助理对话的“助理与定时”里新建、修改（名字、指令、时间、时区、结束时间、执行的 Agent、结果放在哪个会话）、开关、删除：
+  `POST /api/schedules`、`PATCH` / `DELETE /api/schedules/<id>`、`GET /api/schedules`（带 `next_run_at`、`last_run`、推送会话）、
+  `GET /api/schedules/<id>/runs`（最近的执行记录）、`GET /api/schedules/preview?cron&tz`（接下来几次）。只给主人看；校验不过返回 409。
+- `run_schedules` 在插件触发之后跑到点的定时（时间计算在 `matrix/routines.py`）：同一分钟只触发一次（`last_due`）；夏令时拨快跳过的那一分钟不触发，
+  拨慢重复的那一小时只算第一次；一次性的触发后停用，过了 `end_at` 停用（`paused_reason=ended`）。不再有每天次数上限；每人最多 `max_schedules`（50）个。
+  到点往执行 Agent 席位的收件箱投 `{"kind": "schedule", "run_id"}`，提示词写明定时的名字、指令与现在时间。
+- 每次到点记一条 `RoutineRun`（`store.routine_runs`，每个定时留最近 200 条）：`delivered` → `done` / `nothing_new` / `error`，
+  或 `skipped`（上一次还在跑或还排着，不叠）、`missed`（服务停着错过、超出宽限）、`failed`（席位停着、Agent 没了、推送会话没了）。
+  错过补跑：只补最近一次，宽限 `min(周期的一半, 2 小时)`，提示词里写明是补跑。连续 3 次 `failed` / `error` 停用（`paused_reason=failures`）并在助理对话记一条；
+  推送会话被删或归档时停用（`conversation_gone`）。
+- 插件的 `schedule` 触发行为不变（照旧是带 `via` 的用户消息、启用人为下发人、不补跑），只是到点也记一条执行记录（`routine_id` 为 `plugin:<插件>:<触发>:<项目>`）。
 - 定时轮次**没有下发人**（`ctx.addressed` 为空）：`open_request` 被拒绝，不能登记用户任务（不变量 10、21）。
 - 少打扰：只由定时唤醒的一轮，回复是“没有新情况”（`NOTHING_NEW`）时不往助理对话发。
 - 开关、删除定时不打断正在跑的一轮；清空助理对话记录不取消定时。

@@ -24,7 +24,7 @@ from . import db as dbmod
 from .compat import current_call
 from .models import (BRIEF_LIMIT, MESSAGE_EDITS, AgentNode, Approval, BriefSuggestion, Connection, ConnectorNeed, Conversation,
                      Decision, Delegation, Device, Draft, Held, ImBinding, ImChannel,
-                     KnowledgeItem, Message, Project, Proposal, Question, Release, ResourceRef, SandboxRecord, Schedule, Seat, Task, TaskStatus, User,
+                     KnowledgeItem, Message, Project, Proposal, Question, Release, ResourceRef, RoutineRun, SandboxRecord, Schedule, Seat, Task, TaskStatus, User,
                      UserRequest,
                      new_id, seat_id)
 
@@ -326,7 +326,8 @@ class Store:
         self.connections: dict[str, Connection] = {}  # 我的连接器（凭证不在这里，见 vault.py）
         self.drafts: dict[str, Draft] = {}     # 助理在助理对话里起草、等主人确认的消息
         self.held: dict[str, Held] = {}        # 用到别处资料、等所有者确认的输出（不变量 22）
-        self.schedules: dict[str, Schedule] = {}  # 主人的定时（到点唤醒自己 Agent 的私聊）
+        self.schedules: dict[str, Schedule] = {}  # 定时任务（models.Routine；存储键沿用 schedules）
+        self.routine_runs: dict[str, RoutineRun] = {}  # 定时任务每次到点的记录（每个定时留最近 ROUTINE_RUNS_KEPT 条）
         self.releases: dict[str, Release] = {}    # 项目发出去的发布物（不变量 23）
         self.im_channels: dict[str, ImChannel] = {}  # IM 机器人（个人的与部署方的）
         self.im_bindings: dict[str, ImBinding] = {}  # 人在 IM 机器人上的身份
@@ -478,6 +479,7 @@ class Store:
             "drafts": [d.to_dict() for d in self.drafts.values()],
             "held": [h.to_dict() for h in self.held.values()],
             "schedules": [x.to_dict() for x in self.schedules.values()],
+            "routine_runs": [x.to_dict() for x in self.routine_runs.values()],
             "releases": [r.to_dict() for r in self.releases.values()],
             "im_channels": [x.to_dict() for x in self.im_channels.values()],
             "im_bindings": [x.to_dict() for x in self.im_bindings.values()],
@@ -622,6 +624,8 @@ class Store:
             self.held[h["id"]] = Held(**_known(Held, h))
         for x in raw.get("schedules", []):
             self.schedules[x["id"]] = Schedule(**_known(Schedule, x))
+        for x in raw.get("routine_runs", []):  # 旧数据没有：缺省为空
+            self.routine_runs[x["id"]] = RoutineRun(**_known(RoutineRun, x))
         for r in raw.get("releases", []):  # 旧数据没有：缺省为空
             self.releases[r["id"]] = Release(**_known(Release, r))
         for x in raw.get("im_channels", []):  # 旧数据没有：缺省为空
@@ -851,6 +855,7 @@ ENTITY_KINDS: list[tuple[str, str, Any]] = [
     ("drafts", "drafts", lambda x: x.to_dict()),
     ("held", "held", lambda x: x.to_dict()),
     ("schedules", "schedules", lambda x: x.to_dict()),
+    ("routine_runs", "routine_runs", lambda x: x.to_dict()),
     ("releases", "releases", lambda x: x.to_dict()),
     ("im_channels", "im_channels", lambda x: x.to_dict()),
     ("im_bindings", "im_bindings", lambda x: x.to_dict()),

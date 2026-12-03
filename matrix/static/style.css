@@ -1077,3 +1077,18 @@ form.plugin-settings { display: grid; gap: 8px; max-width: 520px; font-size: var
 .bp-publish h3 { margin-top: 0; }
 .m-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 @media (max-width: 600px) { .m-grid-2 { grid-template-columns: 1fr; } }
+
+/* 定时：助理与定时里的列表与新建 / 修改表单（docs/scheduled-tasks.md） */
+.sched-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sched-head h3 { margin-bottom: 0; }
+.sched-list .icon svg { width: 14px; height: 14px; }
+dialog.preview.sched-dlg { width: min(560px, calc(100vw - 32px)); }
+dialog.preview.sched-dlg .preview-card { width: auto; overflow-y: auto; }
+.sched-form .field { margin-top: 12px; }
+.sched-when { display: flex; flex-wrap: wrap; gap: 8px; }
+.sched-when > * { width: auto; flex: 0 1 auto; }
+.sched-when input[type=number] { width: 88px; }
+.sched-when input[type=time], .sched-when input[type=datetime-local] { width: 200px; }
+.sched-when input[name=sched_cron] { flex: 1 1 180px; }
+.sched-when [hidden] { display: none; }
+.sched-preview { margin-top: 8px; min-height: 1.2em; }
