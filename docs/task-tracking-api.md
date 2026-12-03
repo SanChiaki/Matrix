@@ -44,7 +44,7 @@ flowchart TD
 | 工作目录、失败说明 | 看得到这个对话的人 |
 | 终止、续接 | 只有 @ 它的人：这一轮（或这个委托）在回答谁的消息就是谁；没有在回答任何人时退回到所有者 |
 | 外溢申请（端侧写工作目录以外） | 只有 Agent 的所有者 |
-| 带原始工具参数等运行细节（`tool.call`、`runtime.invoke` 等事件） | 只有 Agent 的所有者 |
+| 带原始工具参数等运行细节（`tool.call`、`runtime.invoke` 等事件） | 跟着对话（委托）走：看得到的人都收得到；执行方读过某人不该看的资料时，那个人收不到（不变量 22） |
 
 所以在群聊、项目会话里，看得到对话的人拿到的是整棵委托树。
 
@@ -399,7 +399,7 @@ curl -o 核对结论.md "$MATRIX/api/tasks/task-5e21/files/%E6%A0%B8%E5%AF%B9%E7
 | `message.added` | `conversation_id`、`message` | 接任务的 Agent 的回答（`reply_to`、`task_ids`、`steps`）、任务登记 / 交付 / 验收记录 | 看得到对话的人 |
 | `run.progress` | `context`、`context_id`、`agent_id`、`conversation_id`、`reply_to`、`step` | `context: seat`：接任务的 Agent 正在做什么；`context: task`：某个委托的执行方正在做什么（`context_id` 是委托 id） | 看得到对话的人（委托里的跟着委托所在的对话走） |
 | `message.delta` | `context`、`context_id`、`agent_id`、`conversation_id`、`reply_to`、`stream_id`、`offset`、`text`、`done`、`discarded` | 某个 Agent 正在逐字说的话（`context: task` 时是委托的执行方）；说完后整段出现在 `run.progress` 和回复里 | 同 `run.progress` |
-| `conversation.updated` | `conversation` | 对话状态：`waiting` 表示还有没做完的工作（委托还在做、已交付待委托方验收、通知还在收件箱里） | 看得到对话的人 |
+| `conversation.updated` | `conversation`、`reply_to`（快照：此刻在处理的用户消息，集合变了就推；一个问题从里面出来就是做完了） | 对话状态：`waiting` 表示还有没做完的工作（委托还在做、已交付待委托方验收、通知还在收件箱里） | 看得到对话的人 |
 | `question.updated` | `question`（带 `reply_to`） | Agent（含委托里的执行方）停下来问人 | 问题交给的人、提问 Agent 的所有者 |
 
 ```bash

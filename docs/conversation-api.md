@@ -108,6 +108,7 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 | `stoppable` | string[] | `running` 里这个用户能终止的：只有 @ 它的人（这一轮在回答谁的消息；没有在回答任何人时是 Agent 的所有者） |
 | `workdirs` | string[] | 这个用户看得到工作目录的 Agent（`GET …/seats/{agent_id}/files`）：看得到这个会话的人都看得到；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者 |
 | `typing` | object | `{Agent id: {stream_id, text}}`：正在逐字输出、还没说完的那一段；看得到 `live` 的人，这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者（`live` 里中途的话 `text` 一步也一样） |
+| `working_on` | string[] | 这个会话此刻在处理的用户消息（同 `conversation.updated` 的 `reply_to` 快照）：断线重连、刚打开会话时用它对上 |
 | `questions` | 提问对象[] | 这个会话里等**这个用户**回答的提问；每项另有 `can_answer` |
 | `tasks` | object[] | 这个会话里发起的委托（含往下再委托的）：看得到这个会话的人都看得到 |
 | `senders` | object | `{用户 id: 邮箱}`：消息里出现过的发送人 |
@@ -136,8 +137,15 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 - 这一轮交给这个 Agent 的用户消息（@ 它的、或没 @ 时交给默认成员的）。几条排着一起答时都列上。
 - 委托出去、交回后汇总的那一轮，沿用发起委托那一轮的：“已交给…”和最终汇总的两条回答 `reply_to` 相同。
 - 失败后续接、重写、长期目标续跑的那一轮没有新消息，沿用上一轮的。
-- `role: system` 的失败通知、等审批的说明（“想用你的…，等你同意”）、`role: event` 的“回复要先给所有者确认”也带，所有者确认后发出的回答同样带。
-- 用户自己的消息、成员变动等是 `[]`。
+- `role: system` 的通知也带：失败说明、网络内部错误、等审批的说明（“想用你的…，等你同意”）、提醒去授权连接器、出网预算用完；
+  排队说明（端侧不在线、云侧满了）是排着等它回答的那些消息。
+- `role: event` 也带：“回复要先给所有者确认”、“有问题要问…”“问：… · 回答：…”、长期目标续到上限、助理起草了消息；
+  用户任务的状态记录（接下、交付、验收……）是交代这个任务的那条消息。所有者确认后发出的回答同样带。
+- 用户自己的消息、成员变动、插件的接力说明是 `[]`。
+- 判断一个问题做完了：`conversation.updated` 的 `reply_to` 是“此刻在处理哪些用户消息”的快照，集合一变就推；
+  上一条里有它、这一条没有，就是它做完了（同一会话里别的问题还在跑也一样）。这时 `conversation.blocked` 为真、
+  会话里有一条 `reply_to` 相同的 `role: system` 失败说明，是停在了失败上（可以续接）；否则是答完了，回答看 `role == "agent"` 且 `reply_to` 有它的那几条。
+  会话详情的 `working_on` 是同一份快照：断线重连、刚打开会话时用它对上。
 
 按问题取回答：`role == "agent"` 且 `reply_to` 里有那条用户消息的 id。
 过程也一样：`run.progress`、`message.delta`、`task.*`（`task.reply_to`）、`question.updated`（`question.reply_to`）这些出自某一轮、某个委托的事件都带同样的 `reply_to`（2.7），
@@ -217,8 +225,8 @@ data: {"seq": null, "type": "message.delta", "ts": 1795677858.40, "data": {...}}
 | `type` | `data` 字段 | 什么时候 | 谁收得到 |
 |---|---|---|---|
 | `message.added` | `conversation_id`、`message`（消息对象，已裁剪） | 会话里多了一条消息；`message.role == "agent"` 是回答 | 看得到这个会话、也看得到这条消息的人 |
-| `conversation.updated` | `conversation`（会话对象，**推送那一刻**的样子） | 状态、标题、默认成员、归档变了 | 看得到这个会话的人 |
-| `conversation.deleted` | `conversation_id` | 会话被删了 | 所有用户（只带 id） |
+| `conversation.updated` | `conversation`（会话对象，**推送那一刻**的样子）、`reply_to`（快照：此刻在处理的用户消息，空闲时 `[]`） | 状态、标题、默认成员、归档变了；在处理的消息集合变了（状态没变也推） | 看得到这个会话的人 |
+| `conversation.deleted` | `conversation_id`、`reply_to`（`[]`） | 会话被删了 | 所有用户（只带 id） |
 | `run.progress` | `context`（`seat` / `task`）、`context_id`、`agent_id`、`conversation_id`、`reply_to`、`step` | Agent 跑了一步；`context: seat` 时 `context_id` 是 `<conv_id>/<agent_id>` | 看得到过程的人（2.5） |
 | `question.updated` | `question`（提问对象，带 `reply_to`） | 有问题等这个人回答，或问题已回答、作废 | 问题交给的人、提问 Agent 的所有者 |
 | `task.created` / `task.updated` | `task`（委托摘要：带 `delegator_name` / `delegatee_name`、`reply_to`） | 会话里发起的委托建了（`created`）、之后每次变化（`updated`：状态、交付、验收、退回、失败、续接、端侧上线后接着跑） | 看得到这个会话的人 |
@@ -420,7 +428,7 @@ sequenceDiagram
 - 怎么把问题卡片和过程里的那一步对上：过程里 `ask_user_question` 那一步（`step.kind == "tool"`）和它结束时的 `result` 一步 `call_id` 相同；
   提问对象没有 `call_id`（问题是提问插件直接交给网络的，拿不到调用 id），用 `context_id` 对：工具在等回答时那一轮停着，
   同一个 `context_id` 同时最多只有一个 `pending` 的提问。`reply_to` 告诉你它是哪个问题引出的。
-- Agent 的所有者另外收到 `tool.call`（`tool: "ask_user_question"`、同一个 `call_id`、`input` 里是原始的问题），只给所有者，业务系统用 `run.progress` 就够了。
+- 另有 `tool.call`（`tool: "ask_user_question"`、同一个 `call_id`、`input` 里是原始的问题），同样推给看得到会话的人；业务系统用 `run.progress` 就够了。
 - 项目会话里，会话主人的下一条消息就算回答，不再为它另排一轮。
 - 不想回答：`POST /api/questions/{question_id} {decline: true}`，Agent 拿到“没有得到回答”，自己决定怎么继续。60 分钟没人答也作废。
 - 委托里的执行方提问，先问委托方 Agent，委托方决定不了才转给人，转过来的提问同样出现在这个会话里。

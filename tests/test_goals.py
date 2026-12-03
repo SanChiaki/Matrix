@@ -67,7 +67,7 @@ def test_goal_stops_at_round_cap(tmp_path: Path):
     assert len([m for m in dm.messages if m.role == "agent"]) == 3  # 第一轮 + 续 2 轮
     assert dm.seats[a.id].goal["phase"] == "limit"
     note = [m for m in dm.messages if m.role == "event" and "上限" in m.text]
-    assert note and note[0].audience == [alice]
+    assert note and note[0].audience == []                                       # 跟着对话走
 
 
 def test_goal_rounds_are_capped_even_if_goal_asks_for_more(tmp_path: Path):

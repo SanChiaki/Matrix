@@ -146,3 +146,219 @@ def test_delete_removes_the_conversation_directories(tmp_path: Path):
     net.delete_conversation(s.id, actor=alice)
     assert not work.exists() and not state.exists() and task_dir.exists()
     assert (net.store.root / "conversations").exists()                         # 别的对话的目录还在
+
+
+def test_conversation_events_say_what_they_are_working_on(tmp_path: Path):
+    """conversation.updated 的 reply_to 是快照：这个会话此刻在处理哪些用户消息，空闲时是 []；集合一变就推（状态没变也推）。
+    一个问题从里面出来就是做完了：先答完的不用等后面的。会话详情的 working_on 是同一份快照。
+    conversation.deleted 带 []（空的不会被去掉）。"""
+    gate, entered = threading.Event(), threading.Event()
+
+    def handler(call: ScriptCall) -> str:
+        if "第一个问题" in call.prompt and "第二个问题" not in call.prompt:
+            entered.set()
+            assert gate.wait(10)
+        return "好"
+
+    net = Network(ScriptedRuntime(handler), tmp_path, seed=False)
+    alice, = users(net, "alice@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    net.direct_chat(a.id, actor=alice)
+    s = net.direct_chat(a.id, actor=alice, new=True)
+    seq = net.bus.last_seq
+    q1 = net.send_message(s.id, "第一个问题", actor=alice)
+    assert entered.wait(10)                                                   # Q1 这一轮已经在跑
+    q2 = net.send_message(s.id, "第二个问题", actor=alice)                     # Q1 在跑时进来，排到下一轮
+    assert net.conversation_detail(s.id, alice)["working_on"] == [q1.id, q2.id]
+    gate.set()
+    net.wait_quiet()
+    snaps = [e.data["reply_to"] for e in net.bus.since(seq) if e.type == "conversation.updated"]
+    assert [q1.id] in snaps and [q1.id, q2.id] in snaps                       # Q2 进来：状态没变也推了一次
+    assert [q2.id] in snaps                                                   # Q1 答完、Q2 还在：Q1 先出来
+    assert snaps[-1] == [] and net.conversation_detail(s.id, alice)["working_on"] == []
+    assert snaps.index([q2.id]) > snaps.index([q1.id, q2.id])
+    seq = net.bus.last_seq
+    net.update_session(s.id, title="打车费", actor=alice)                        # 空闲时改名：[]
+    assert next(e.data for e in net.bus.since(seq) if e.type == "conversation.updated")["reply_to"] == []
+    net.update_session(s.id, archived=True, actor=alice)
+    seq = net.bus.last_seq
+    net.delete_conversation(s.id, actor=alice)
+    gone = next(e.data for e in net.bus.since(seq) if e.type == "conversation.deleted")
+    assert net.event_view("conversation.deleted", gone, alice)["reply_to"] == []
+
+
+def test_a_failed_round_leaves_the_snapshot_and_shows_as_blocked(tmp_path: Path):
+    """一轮失败：那个问题从快照里出来（不再处理），会话 blocked，失败说明的 reply_to 就是它——客户端据此和“答完了”区分。"""
+    def handler(call: ScriptCall) -> str:
+        call.fail("RUNTIME_ERROR: boom")
+
+    net = Network(ScriptedRuntime(handler), tmp_path, seed=False)
+    alice, = users(net, "alice@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    dm = net.direct_chat(a.id, actor=alice)
+    seq = net.bus.last_seq
+    q = net.send_message(dm.id, "看看", background=False, actor=alice)
+    last = [e.data for e in net.bus.since(seq) if e.type == "conversation.updated"][-1]
+    assert last["reply_to"] == [] and last["conversation"]["blocked"]
+    fail = next(m for m in reversed(dm.messages) if m.role == "system")
+    assert fail.reply_to == [q.id]
+
+
+def test_tasks_by_conversation_index_stays_in_step(tmp_path: Path):
+    """按对话找委托的索引：新委托（经 _save_task 或直接放进来的）都找得到，结果和全量扫描一样。"""
+    from matrix.models import Delegation, Task, TaskStatus
+    net = Network(ScriptedRuntime(lambda call: "好"), tmp_path, seed=False)
+    alice, = users(net, "alice@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    dm = net.direct_chat(a.id, actor=alice)
+    mk = lambda i, conv: Task(id=f"task-ix{i}", conversation_id=conv, project_id="p", delegator_id=a.id,  # noqa: E731
+                              delegatee_id=a.id, parent_task_id=None, depth=1, status=TaskStatus.RUNNING, owners=[alice],
+                              delegation=Delegation(mission="m", authority=[], constraints=[], expected_outcome="o"))
+    with net._lock:
+        assert net._tasks_in(dm.id) == []
+    net._save_task(mk(1, dm.id), created=True)
+    net.store.tasks["task-ix2"] = mk(2, dm.id)                                # 绕过 _save_task 放进来的
+    net._save_task(mk(3, "conv-other"), created=True)
+    with net._lock:
+        assert {t.id for t in net._tasks_in(dm.id)} == {"task-ix1", "task-ix2"}
+        assert {t.id for t in net._tasks_in(dm.id)} == {t.id for t in net.store.tasks.values() if t.conversation_id == dm.id}
+
+def test_held_proposal_and_draft_carry_reply_to(tmp_path: Path):
+    """出自某一轮的确认卡（held.updated）、提议（proposal.updated）、助理草稿（draft.updated 与那条事件消息）都带这一轮的 reply_to。"""
+    from tests.test_flow import leaky, setup
+    net, alice, bob, a, q, g, chat = setup(tmp_path, leaky)
+    seq = net.bus.last_seq
+    asked = net.send_message(chat.id, "@A 能便宜吗", actor=bob, background=False)
+    held = [e.data["held"] for e in net.bus.since(seq) if e.type == "held.updated"]
+    assert held and held[-1]["reply_to"] == [asked.id]
+    assert net.event_view("held.updated", {"user_id": alice, "held": held[-1]}, alice)["held"]["reply_to"] == [asked.id]
+
+    def proposing(call: ScriptCall) -> str:
+        if "propose_agent" in " ".join(call.tool_names) and call.turn == 1:
+            call.tool("propose_agent", name="税务顾问", description="查进项税", reason="需要查税")
+        return "好"
+    net2 = Network(ScriptedRuntime(proposing), tmp_path / "n2", seed=False)
+    maya, = users(net2, "maya@x.io")
+    b = net2.create_agent("B", "b", [], ["delegate"], actor=maya)
+    g2 = net2.create_project("P", "", [b.id], actor=maya)
+    chat2 = net2.project_chat(g2.id, actor=maya)
+    seq = net2.bus.last_seq
+    m2 = net2.send_message(chat2.id, "@B 报销要交税吗", actor=maya, background=False)
+    props = [e.data["proposal"] for e in net2.bus.since(seq) if e.type == "proposal.updated"]
+    assert props and props[0]["reply_to"] == [m2.id]
+
+    def drafting(call: ScriptCall) -> str:
+        if "draft_message" in " ".join(call.tool_names) and call.turn == 1:
+            call.tool("draft_message", project="P3", text="大家看看报销规则")
+        return "好"
+    net3 = Network(ScriptedRuntime(drafting), tmp_path / "n3", seed=False)
+    zoe, = users(net3, "zoe@x.io")
+    net3.ensure_assistant(zoe)
+    net3.create_project("P3", "", [], actor=zoe)
+    home = net3.home_of(zoe)
+    seq = net3.bus.last_seq
+    m3 = net3.send_message(home.id, "帮我在 P3 里问一下报销规则", actor=zoe, background=False)
+    drafts = [e.data["draft"] for e in net3.bus.since(seq) if e.type == "draft.updated"]
+    assert drafts and drafts[0]["reply_to"] == [m3.id]
+    ev = next(x for x in home.messages if x.role == "event" and x.draft_id)
+    assert ev.reply_to == [m3.id]
+
+
+def test_run_details_follow_the_conversation_except_unconfirmed_reads(tmp_path: Path):
+    """运行细节（tool.call 等）跟着对话走：群里的人都收得到；这一轮读过某人不该看的资料时，那个人收不到（不变量 22）。
+    委托里也一样：执行方会话读过某人不该看的资料时，运行细节只给执行方的所有者。"""
+    from matrix import flow
+    from matrix.models import Delegation, Task, TaskStatus
+    net = Network(ScriptedRuntime(lambda call: "好"), tmp_path, seed=False)
+    alice, bob = users(net, "alice@x.io", "bob@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    g, chat = joint(net, alice, "bob@x.io", bob, [a.id])
+    ev = {"context": "seat", "context_id": f"{chat.id}/{a.id}", "agent_id": a.id, "conversation_id": chat.id,
+          "tool": "read_file", "input": "{\"path\": \"x\"}", "reply_to": []}
+    with net._lock:
+        net._seat(chat, a.id)
+    assert net.event_view("tool.call", ev, bob) is not None
+    chat.seats[a.id].session_sources = [flow.ME]                              # 读过 alice 私下的资料
+    assert net.event_view("tool.call", ev, bob) is None and net.event_view("tool.call", ev, alice) is not None
+    chat.seats[a.id].session_sources = []
+    t = Task(id="task-raw1", conversation_id=chat.id, project_id=g.id, delegator_id=a.id, delegatee_id=a.id,
+             parent_task_id=None, depth=1, status=TaskStatus.RUNNING, owners=[alice],
+             delegation=Delegation(mission="m", authority=[], constraints=[], expected_outcome="o"))
+    net.store.tasks[t.id] = t
+    tev = {"context": "task", "context_id": t.id, "agent_id": a.id, "tool": "read_file", "input": "x", "reply_to": []}
+    assert net.event_view("tool.call", tev, bob) is not None
+    t.session_sources = [flow.ME]
+    assert net.event_view("tool.call", tev, bob) is None and net.event_view("tool.call", tev, alice) is not None
+    assert net.event_view("run.progress", {**tev, "step": {"kind": "text", "text": "x"}}, bob) is None
+
+
+def test_snapshot_counts_only_user_messages_routed_by_plugins(tmp_path: Path):
+    """插件 route 也会把一个 Agent 的话转给别的成员：快照里只算人发的消息（没记 from_user 的旧条目按消息查）。"""
+    from matrix.models import Message
+    net = Network(ScriptedRuntime(lambda call: "好"), tmp_path, seed=False)
+    alice, = users(net, "alice@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    b = net.create_agent("B", "b", [], [], actor=alice)
+    g = net.create_project("P", "", [a.id, b.id], actor=alice)
+    chat = net.project_chat(g.id, actor=alice)
+    human = Message(id="msg-human", role="user", text="大家看看", user_id=alice)
+    robot = Message(id="msg-robot", role="agent", text="我的看法", agent_id=a.id)
+    chat.messages = [*chat.messages, human, robot]
+    with net._lock:
+        seat = net._seat(chat, b.id)
+        seat.inbox = [{"kind": "route", "message_id": "msg-robot", "from_user": False},
+                      {"kind": "route", "message_id": "msg-robot"},                    # 旧条目：没有 from_user
+                      {"kind": "route", "message_id": "msg-human", "from_user": True}]
+        assert net._working_on(chat) == ["msg-human"]
+
+
+def test_maintainers_outside_the_conversation_get_a_trimmed_event(tmp_path: Path):
+    """外部平台传文件的问题给不在这个对话里的维护人：只有 Agent 与平台那几项（没有 context_id、reply_to）；
+    这一轮读过他不该看的资料时不给。看得到对话的人照常拿到完整的。"""
+    from matrix import flow
+    net = Network(ScriptedRuntime(lambda call: "好"), tmp_path, seed=False)
+    alice, mallory = users(net, "alice@x.io", "mallory@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    a.maintainers = [mallory]
+    g = net.create_project("P", "", [a.id], actor=alice)
+    chat = net.project_chat(g.id, actor=alice)
+    with net._lock:
+        net._seat(chat, a.id)
+    ev = {"agent_id": a.id, "platform": "corp", "error": "TimeoutError", "context_id": f"{chat.id}/{a.id}",
+          "reply_to": ["msg-x"]}
+    assert net.event_view("remote.upload_failed", ev, mallory) == {"agent_id": a.id, "platform": "corp", "error": "TimeoutError"}
+    assert net.event_view("remote.upload_failed", ev, alice)["context_id"] == f"{chat.id}/{a.id}"
+    chat.seats[a.id].session_sources = [flow.ME]
+    assert net.event_view("remote.upload_failed", ev, mallory) is None
+
+
+def test_no_identical_conversation_updates_in_a_row(tmp_path: Path):
+    """同样的快照不连推两条：相邻两条 conversation.updated 的关键字段与 reply_to 总有不同。"""
+    net = Network(ScriptedRuntime(lambda call: "好"), tmp_path, seed=False)
+    alice, = users(net, "alice@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    dm = net.direct_chat(a.id, actor=alice)
+    seq = net.bus.last_seq
+    for text in ("第一问", "第二问"):
+        net.send_message(dm.id, text, background=False, actor=alice)
+    ups = [e.data for e in net.bus.since(seq) if e.type == "conversation.updated"]
+    key = lambda d: (d["reply_to"], d["conversation"]["status"], d["conversation"]["title"])  # noqa: E731
+    assert ups and all(key(x) != key(y) for x, y in zip(ups, ups[1:]))
+
+
+def test_new_delegations_update_the_index_without_a_rebuild(tmp_path: Path):
+    """经 _save_task 新建的委托直接加进按对话的索引，不整个重建。"""
+    from matrix.models import Delegation, Task, TaskStatus
+    net = Network(ScriptedRuntime(lambda call: "好"), tmp_path, seed=False)
+    alice, = users(net, "alice@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    dm = net.direct_chat(a.id, actor=alice)
+    with net._lock:
+        net._tasks_in(dm.id)                                                  # 建好索引
+    built = net._conv_tasks
+    net._save_task(Task(id="task-inc1", conversation_id=dm.id, project_id="p", delegator_id=a.id, delegatee_id=a.id,
+                        parent_task_id=None, depth=1, status=TaskStatus.RUNNING, owners=[alice],
+                        delegation=Delegation(mission="m", authority=[], constraints=[], expected_outcome="o")), created=True)
+    assert net._conv_tasks is built and net._conv_tasks_n == len(net.store.tasks)   # 同一个索引对象：没有重建
+    with net._lock:
+        assert [t.id for t in net._tasks_in(dm.id)] == ["task-inc1"]

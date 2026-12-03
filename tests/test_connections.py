@@ -433,7 +433,7 @@ def test_connector_grants_and_panel_over_http(tmp_path: Path, fake: FakeMCP):
     assert c.put(f"/api/projects/{g.id}/refs/{ref.id}/connector", json={"connector_id": ""}).status_code == 409
 
 
-def test_suggest_connector_only_pings_the_owner(tmp_path: Path, fake: FakeMCP):
+def test_suggest_connector_card_follows_the_conversation(tmp_path: Path, fake: FakeMCP):
     def handler(call: ScriptCall) -> str:
         return call.tool("suggest_connector", connector="飞书文档", reason="要读需求文档")
     net = network(tmp_path, handler, fake.url)
@@ -442,7 +442,8 @@ def test_suggest_connector_only_pings_the_owner(tmp_path: Path, fake: FakeMCP):
     g, chat = joint(net, host, "guest@x.io", guest)
     net.send_message(chat.id, "@GuestAgent 读一下需求", actor=host, background=False)
     card = next(m for m in net.store.conversations[chat.id].messages if "想用连接器「飞书文档」" in m.text)
-    assert card.audience == [guest] and net.can_see_message(card, host) is False
+    assert "需要它的所有者" in card.text and "先问你" not in card.text            # 群里的人都看得到：措辞不只对所有者说
+    assert card.audience == [] and net.can_see_message(card, host) is True     # 运行细节跟着对话走：群里的人都看得到
     assert net.my_connections(guest) == []  # 只是提醒，没有授权任何东西
 
 

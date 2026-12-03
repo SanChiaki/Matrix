@@ -746,6 +746,7 @@ curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=1042&until=idle" $A
 | `stoppable` | string[] | 这个用户能终止的正在回答的 Agent（`POST …/seats/{agent_id}/stop`）：只有 @ 它的人（这一轮在回答谁的消息；没有在回答任何人时是 Agent 的所有者） |
 | `workdirs` | string[] | 这个用户看得到工作目录的 Agent：看得到这个会话的人都看得到；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者 |
 | `typing` | object | `{Agent id: {stream_id, text}}`：正在逐字输出、还没说完的那一段（看得到 `live` 的人；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者，`live` 里中途的话 `text` 一步也一样）。中途连上时先显示它，再接 `message.delta` |
+| `working_on` | string[] | 这个会话此刻在处理的用户消息（同 `conversation.updated` 的 `reply_to` 快照）：断线重连、刚打开会话时用它对上 |
 | `questions` | 提问对象[] | 这个会话里等这个用户回答的提问；每项另有 `can_answer` |
 | `senders` | object | `{用户 id: 邮箱}`：消息里出现过的发送人 |
 | `seq` | integer | 这份详情对应的事件序号：用 `GET /api/events?conversation=<id>&since=<seq>` 接着收，不漏（最多重复一条，按 `id` 去重） |
@@ -960,8 +961,14 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 - **稳定程度**：标“稳定”的是业务系统可以依赖的；标“网页用”的是给 Matrix 自己的网页、审计用的，字段可能随版本变，不建议依赖。
 - 下面表格里的“示例”只写 `data` 部分，省略的字段写作 `…`。
 - **`reply_to`：这个事件对应哪条（哪几条）用户消息**。凡是出自某一轮、某个委托的事件都带它（消息 id 数组，同消息的 `reply_to`）：
-  运行过程（`run.progress`、`message.delta`、`run.stopping` 和只给所有者的运行细节）、委托（`task.*` 的 `task.reply_to`、`knowledge.shared`）、
-  提问（`question.reply_to`）、审批（`approval.reply_to`）。这一轮没在回答任何人（定时、插件叫来看）时是 `[]`；
+  运行过程（`run.progress`、`message.delta`、`run.stopping` 和运行细节，含 `remote.upload_failed`、`remote.files_fallback`）、
+  委托（`task.*` 的 `task.reply_to`、`knowledge.shared`）、提问（`question.reply_to`）、审批（`approval.reply_to`）、
+  确认卡（`held.reply_to`）、提议（`proposal.reply_to`）、助理草稿（`draft.reply_to`）、消息（`message.reply_to`）。
+  会话事件也带：`conversation.updated` 的 `reply_to` 是这个会话**此刻**在处理哪些用户消息的**快照**（空闲时 `[]`），
+  这个集合一变就推一条（状态没变也推）；**一个问题从集合里出来，就是它做完了**，不用等同一会话里别的问题。
+  出来的原因看会话对象：`blocked` 为真、有一条 `reply_to` 相同的 `role: system` 失败说明，是停在了失败上；否则是答完了。
+  会话详情的 `working_on` 是同一份快照（断线重连时用它对上）。`conversation.deleted` 是 `[]`（只有归档、空闲的会话能删）。
+  这一轮没在回答任何人（定时、插件叫来看）时是 `[]`；
   委托交回后汇总的那一轮、续接的那一轮沿用原来的；委托里是委托链起点上那一轮的。
   看得到事件、看不到它所在对话的人（比如执行方 Agent 的所有者看不到发起委托的项目会话）收到的事件里**没有** `reply_to`（不变量 18）。
 
@@ -969,10 +976,10 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 
 | 事件 | 稳定程度 | 含义 | 谁收得到 | `data` 结构 | 示例（`data`） |
 |---|---|---|---|---|---|
-| `message.added` | 稳定 | 对话里多了一条消息（人发的、Agent 的回答、系统说明、成员变动等事件） | 看得到这个对话、也看得到这条消息的人（消息带 `audience` 的只给那几个人，如端侧不在线的排队说明只给 Agent 的所有者） | `conversation_id`：string，哪个对话<br>`message`：消息对象，已按这个用户裁剪（见下方“消息的裁剪”） | `{"conversation_id": "conv-fdfe42ba", "message": {"id": "msg-91f0", "role": "agent", "text": "打车费凭发票和行程单报销……", "agent_id": "agent-b5b043fe", "user_id": null, "mentions": [], "attachments": [], "steps": [], "wake": [], "task_ids": [], "answers": null, "reply_to": ["msg-0b850190"], "stream_id": "st-7c1a90e2", "ts": 1795678011.3}}` |
-| `conversation.updated` | 稳定 | 对话的状态（`idle` / `thinking` / `waiting`）、标题、默认成员、归档、中断变了 | 看得到这个对话的人 | `conversation`：会话对象（摘要），`seats` 只含这个用户能管的 Agent，`resumable` 是他能续接的 | `{"conversation": {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe", "title": "出差的打车费怎么报", "owner_id": "user-05730ea0", "status": "idle", "archived": false, "blocked": false, "resumable": [], "message_count": 4, "last_message": "打车费凭发票……", "seats": {}, "created_at": 1795677856.26, "updated_at": 1795678011.3}}` |
+| `message.added` | 稳定 | 对话里多了一条消息（人发的、Agent 的回答、系统说明、成员变动等事件） | 看得到这个对话、也看得到这条消息的人（消息带 `audience` 的只给那几个人，如审批说明只给决定人、“有问题要问…”只给问题交给的人） | `conversation_id`：string，哪个对话<br>`message`：消息对象，已按这个用户裁剪（见下方“消息的裁剪”） | `{"conversation_id": "conv-fdfe42ba", "message": {"id": "msg-91f0", "role": "agent", "text": "打车费凭发票和行程单报销……", "agent_id": "agent-b5b043fe", "user_id": null, "mentions": [], "attachments": [], "steps": [], "wake": [], "task_ids": [], "answers": null, "reply_to": ["msg-0b850190"], "stream_id": "st-7c1a90e2", "ts": 1795678011.3}}` |
+| `conversation.updated` | 稳定 | 对话的状态（`idle` / `thinking` / `waiting`）、标题、默认成员、归档、中断变了 | 看得到这个对话的人 | `conversation`：会话对象（摘要），`seats` 只含这个用户能管的 Agent，`resumable` 是他能续接的<br>`reply_to`：string[]，快照：这个会话此刻在处理的用户消息（正在跑的那一轮、收件箱里排着的、没做完的委托），空闲时 `[]`。集合变了就推一条（状态没变也推）；一个问题从里面出来就是做完了（`blocked` 时是停在失败上） | `{"reply_to": ["msg-0b850190"], "conversation": {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe", "title": "出差的打车费怎么报", "owner_id": "user-05730ea0", "status": "idle", "archived": false, "blocked": false, "resumable": [], "message_count": 4, "last_message": "打车费凭发票……", "seats": {}, "created_at": 1795677856.26, "updated_at": 1795678011.3}}` |
 | `message.delta` | 稳定 | **临时事件**：Agent 正在逐字输出的一段又多了几个字，做打字机效果用 | 同 `run.progress`；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者 | `context` / `context_id`、`agent_id`、`conversation_id`、`reply_to`、`stream_id`、`offset`、`text`、`done`、`discarded`（见下方“逐字输出”） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "conversation_id": "conv-fdfe42ba", "stream_id": "st-7c1a90e2", "offset": 6, "text": "和行程单报销，", "done": false, "discarded": false}` |
-| `conversation.deleted` | 稳定 | 对话被删了 | 所有用户（对话已经不在，只带 id，不泄露内容） | `conversation_id`：string | `{"conversation_id": "conv-fdfe42ba"}` |
+| `conversation.deleted` | 稳定 | 对话被删了 | 所有用户（对话已经不在，只带 id，不泄露内容） | `conversation_id`：string<br>`reply_to`：`[]`（只有归档、空闲的会话能删，没有在处理的消息） | `{"conversation_id": "conv-fdfe42ba", "reply_to": []}` |
 
 ##### 运行过程
 
@@ -983,17 +990,17 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 |---|---|---|---|---|---|
 | `run.progress` | 稳定 | Agent 跑了一步：说了一段话、开始调一个工具、一次调用结束 | 看得到这个对话的人（群聊是项目的全部参与者，项目会话是开会话的人）；委托里执行方的过程也一样，跟着委托所在的对话走。中途的话（`text` 一步）同 `message.delta` 的限制 | `context`、`context_id`、`agent_id`、`conversation_id`（委托是委托链起点的对话）、`reply_to`<br>`step`：这一步（见下方“过程的一步”） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-25b39643", "agent_id": "agent-25b39643", "conversation_id": "conv-fdfe42ba", "reply_to": ["msg-0b850190"], "step": {"kind": "tool", "call_id": "call-1", "tool": "read_file", "brief": "attachments/invoice.pdf", "status": "running", "ts": 1795678004.9}}` |
 | `run.stopping` | 网页用 | 有人终止了这一轮，正在停 | 同 `run.progress` | `context`、`context_id`、`agent_id` | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe"}` |
-| `runtime.invoke` | 网页用 | 一轮开始调运行时 | 只给 Agent 的所有者（公共 Agent 是这一轮的调用方；委托里是执行方的所有者），下同 | `context`、`context_id`、`agent_id`、`resumed`（是否续接已有会话）、`authority`（这一轮的有效权限）、`network_tools`（有没有网络工具）、`model` | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "resumed": true, "authority": ["files.read"], "network_tools": true, "model": "deepseek-chat"}` |
-| `tool.call` | 网页用 | 调了一个工具（带原始参数，所以只给所有者；别人用 `run.progress`） | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`call_id`（同 `run.progress` 里那一步的 `call_id`）、`tool`、`input`（原始参数的前 160 字符） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "call_id": "call-1", "tool": "read_file", "input": "{\"path\": \"attachments/invoice.pdf\"}"}` |
-| `run.retry` | 网页用 | 这一轮出错，网络自动重试一次 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`error_class`、`error`（≤300） | `{"context": "task", "context_id": "task-5f2a", "agent_id": "agent-25b39643", "error_class": "timeout", "error": "模型响应超时"}` |
-| `skills.shadowed` | 网页用 | 同名技能被更高一层的盖住了 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`skills: [{name, from, by}]` | `{"context": "seat", "context_id": "…", "agent_id": "agent-b5b043fe", "skills": [{"name": "报销流程", "from": "我的", "by": "项目"}]}` |
-| `connector.suggested` | 网页用 | Agent 提醒所有者去授权一个连接器 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`connector` | `{"context": "seat", "context_id": "…", "agent_id": "agent-b5b043fe", "connector": "finance"}` |
-| `authority.violation` | 网页用 | 越权调用被拦下并留痕 | 只给 Agent 的所有者 | `agent_id`、`detail`，加 `context` + `context_id` 或 `task_id` | `{"task_id": "task-5f2a", "agent_id": "agent-25b39643", "detail": "调用了没有授予的 web_search"}` |
-| `approval.refused` | 网页用 | 公共 Agent 申请工作区外溢，直接拒绝 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`reason` | `{"context": "seat", "context_id": "…", "agent_id": "agent-pub01", "reason": "公共 Agent 不外溢"}` |
-| `home.conflict` | 网页用 | 私有目录写回时冲突，另存了副本 | 只给 Agent 的所有者 | `agent_id`、`context_id`、`files` | `{"agent_id": "agent-b5b043fe", "context_id": "…", "files": ["notes/客户A.md"]}` |
-| `file.fetched` | 网页用 | Agent 用 `fetch_file` 取了一个外部文件 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`source`、`name`、`size`、`cached`、`service`、`credential`（来源的凭证方式，不需要凭证时 `null`） | `{"context": "seat", "context_id": "…", "agent_id": "agent-b5b043fe", "source": "corp-drive", "name": "合同.pdf", "size": 182044, "cached": false, "service": null, "credential": "secret"}` |
-| `remote.file` | 网页用 | 外部平台报的文件处理结果 | 只给 Agent 的所有者 | `context`、`context_id`、`agent_id`、`outcome`、`via`、`service`、`note`（≤200） | `{"context": "seat", "context_id": "…", "agent_id": "agent-rmt01", "outcome": "skipped", "via": "scan", "note": "文件太大"}` |
-| `gateway.budget` | 网页用 | 出口网关的出网预算用完 | 只给 Agent 的所有者 | `agent_id`、`context_id` | `{"agent_id": "agent-b5b043fe", "context_id": "conv-fdfe42ba/agent-b5b043fe"}` |
+| `runtime.invoke` | 网页用 | 一轮开始调运行时 | 同 `run.progress`：看得到这个对话（委托）的人；这一轮读过某人不该看的资料时那个人收不到（不变量 22），下同 | `context`、`context_id`、`agent_id`、`resumed`（是否续接已有会话）、`authority`（这一轮的有效权限）、`network_tools`（有没有网络工具）、`model` | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "resumed": true, "authority": ["files.read"], "network_tools": true, "model": "deepseek-chat"}` |
+| `tool.call` | 网页用 | 调了一个工具（带原始参数；`run.progress` 里是同一次调用的一行摘要） | 同上 | `context`、`context_id`、`agent_id`、`call_id`（同 `run.progress` 里那一步的 `call_id`）、`tool`、`input`（原始参数的前 160 字符） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "call_id": "call-1", "tool": "read_file", "input": "{\"path\": \"attachments/invoice.pdf\"}"}` |
+| `run.retry` | 网页用 | 这一轮出错，网络自动重试一次 | 同上 | `context`、`context_id`、`agent_id`、`error_class`、`error`（≤300） | `{"context": "task", "context_id": "task-5f2a", "agent_id": "agent-25b39643", "error_class": "timeout", "error": "模型响应超时"}` |
+| `skills.shadowed` | 网页用 | 同名技能被更高一层的盖住了 | 同上 | `context`、`context_id`、`agent_id`、`skills: [{name, from, by}]` | `{"context": "seat", "context_id": "…", "agent_id": "agent-b5b043fe", "skills": [{"name": "报销流程", "from": "我的", "by": "项目"}]}` |
+| `connector.suggested` | 网页用 | Agent 提醒所有者去授权一个连接器 | 同上 | `context`、`context_id`、`agent_id`、`connector` | `{"context": "seat", "context_id": "…", "agent_id": "agent-b5b043fe", "connector": "finance"}` |
+| `authority.violation` | 网页用 | 越权调用被拦下并留痕 | 同上 | `agent_id`、`detail`，加 `context` + `context_id` 或 `task_id` | `{"task_id": "task-5f2a", "agent_id": "agent-25b39643", "detail": "调用了没有授予的 web_search"}` |
+| `approval.refused` | 网页用 | 公共 Agent 申请工作区外溢，直接拒绝 | 同上 | `context`、`context_id`、`agent_id`、`reason` | `{"context": "seat", "context_id": "…", "agent_id": "agent-pub01", "reason": "公共 Agent 不外溢"}` |
+| `home.conflict` | 网页用 | 私有目录写回时冲突，另存了副本 | 同上 | `agent_id`、`context_id`、`files` | `{"agent_id": "agent-b5b043fe", "context_id": "…", "files": ["notes/客户A.md"]}` |
+| `file.fetched` | 网页用 | Agent 用 `fetch_file` 取了一个外部文件 | 同上 | `context`、`context_id`、`agent_id`、`source`、`name`、`size`、`cached`、`service`、`credential`（来源的凭证方式，不需要凭证时 `null`） | `{"context": "seat", "context_id": "…", "agent_id": "agent-b5b043fe", "source": "corp-drive", "name": "合同.pdf", "size": 182044, "cached": false, "service": null, "credential": "secret"}` |
+| `remote.file` | 网页用 | 外部平台报的文件处理结果 | 同上 | `context`、`context_id`、`agent_id`、`outcome`、`via`、`service`、`note`（≤200） | `{"context": "seat", "context_id": "…", "agent_id": "agent-rmt01", "outcome": "skipped", "via": "scan", "note": "文件太大"}` |
+| `gateway.budget` | 网页用 | 出口网关的出网预算用完 | 同上 | `agent_id`、`context_id` | `{"agent_id": "agent-b5b043fe", "context_id": "conv-fdfe42ba/agent-b5b043fe"}` |
 
 ##### 委托与知识
 
@@ -1008,8 +1015,8 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 |---|---|---|---|---|---|
 | `question.updated` | 稳定 | Agent 提了问题，或问题已回答、作废、转给了别人 | 问题交给的那个人，和提问 Agent 的所有者 | `question`：提问对象（见“提问对象”），另有 `target_agent_name`（委托里先问委托方 Agent 时是它的名字）、`reply_to`（提问的那一轮在回答哪些消息） | `{"question": {"id": "q-3a91", "agent_id": "agent-b5b043fe", "agent_name": "报销助手", "owner_id": "user-64f8ac13", "conversation_id": "conv-fdfe42ba", "project_id": "prj-2ed74cc5", "target_user_id": "user-05730ea0", "target_agent_id": null, "target_agent_name": null, "status": "pending", "items": [{"id": "trip", "question": "报哪一次出差？", "options": [{"label": "北京"}, {"label": "上海"}], "multi_select": false}], "answers": [], "created_at": 1795678100.5, "answered_at": null}}` |
 | `approval.updated` | 网页用 | 端侧 Agent 申请工作区外溢、连接器写操作要确认等，审批建了或有了结果 | 审批的决定人（Agent 的所有者，或连接器的授权人） | `approval`：`{id, kind, agent_id, owner_id, conversation_id, context_id, reply_to, tool, reason, args, status, note, created_at, decided_at, …}`；`status` 是 `pending` / `approved` / `rejected` | `{"approval": {"id": "appr-77c0", "kind": "connector", "agent_id": "agent-b5b043fe", "owner_id": "user-64f8ac13", "conversation_id": "conv-fdfe42ba", "tool": "create_invoice", "reason": "…让 报销助手 用你的「财务」（create_invoice）", "status": "pending", "created_at": 1795678120.0, "decided_at": null, …}}` |
-| `held.updated` | 网页用 | 一条回复或交付用到了别处的资料，等所有者确认；或已经确认 / 重写 | 只有那个所有者（会话里的其他人看到的是一条 `role: event`、带 `held_id` 的 `message.added`） | `user_id`：所有者<br>`held`：`{id, kind: reply / delivery, agent_id, agent_name, project_id, project_name, conversation_id, text, sources, source_names, audience, audience_emails, status, created_at, decided_at}` | `{"user_id": "user-64f8ac13", "held": {"id": "held-1b2c", "kind": "reply", "agent_id": "agent-b5b043fe", "text": "底线是 50 万", "source_names": ["「Q」"], "audience_emails": ["bob@x.io"], "status": "pending", …}}` |
-| `proposal.updated` | 网页用 | Agent 提议新建成员、改纲要、加技能或插件，提议建了或有了结果 | 审核提议的人 | `proposal`：`{id, kind, proposer_id, conversation_id, project_id, name, description, reason, status, note, created_at, decided_at, …}` | `{"proposal": {"id": "prop-9e01", "kind": "member", "proposer_id": "agent-b5b043fe", "project_id": "prj-2ed74cc5", "name": "税务顾问", "reason": "需要查进项税", "status": "pending", …}}` |
+| `held.updated` | 网页用 | 一条回复或交付用到了别处的资料，等所有者确认；或已经确认 / 重写 | 只有那个所有者（会话里的其他人看到的是一条 `role: event`、带 `held_id` 的 `message.added`） | `user_id`：所有者<br>`held`：`{id, kind: reply / delivery, agent_id, agent_name, project_id, project_name, conversation_id, reply_to, text, sources, source_names, audience, audience_emails, status, created_at, decided_at}` | `{"user_id": "user-64f8ac13", "held": {"id": "held-1b2c", "kind": "reply", "agent_id": "agent-b5b043fe", "text": "底线是 50 万", "source_names": ["「Q」"], "audience_emails": ["bob@x.io"], "status": "pending", …}}` |
+| `proposal.updated` | 网页用 | Agent 提议新建成员、改纲要、加技能或插件，提议建了或有了结果 | 审核提议的人 | `proposal`：`{id, kind, proposer_id, conversation_id, project_id, name, description, reason, status, note, reply_to, created_at, decided_at, …}` | `{"proposal": {"id": "prop-9e01", "kind": "member", "proposer_id": "agent-b5b043fe", "project_id": "prj-2ed74cc5", "name": "税务顾问", "reason": "需要查进项税", "status": "pending", …}}` |
 | `request.updated` | 网页用 | 看板上的用户任务（人交代的有交付目标的事）建了、交付了、验收了 | 下发的人和接任务的 Agent 的所有者 | `conversation_id`：在哪个对话里下发的<br>`request`：用户任务卡片 `{id, title, expected_outcome, status, summary, agent_id, requester_id, message_id, task_ids, delegations, project_id, revisions, feedback, created_at, delivered_at, finished_at, …}`；`task_ids` 只含这个用户看得到的委托。完整字段见 [task-tracking-api.md](task-tracking-api.md) 3.1 | `{"conversation_id": "conv-fdfe42ba", "request": {"id": "req-4d10", "title": "整理 11 月差旅报销", "status": "delivered", "agent_id": "agent-b5b043fe", "requester_id": "user-05730ea0", "task_ids": ["task-5f2a"], …}}` |
 
 ##### 项目与参与者
@@ -1033,9 +1040,9 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | `public.updated` | 网页用 | 公共 Agent 的申请、批准、撤回有变化 | 它的所有者和维护人 | `agent_id` | `{"agent_id": "agent-pub01"}` |
 | `device.connected` | 稳定 | 这个用户的一台设备连上了 | 设备的所有者 | `device_id`、`runtime`（设备上连接器报告的运行时名字） | `{"device_id": "dev-3f9a", "runtime": "matrix-connect"}` |
 | `device.disconnected` | 稳定 | 这个用户的一台设备断开了 | 设备的所有者 | `device_id` | `{"device_id": "dev-3f9a"}` |
-| `remote.upload_failed` | 网页用 | 外部平台 Agent 往平台传文件失败 | 这个 Agent 的所有者和维护人 | `agent_id`、`platform`、`error`（错误类型名，不带原文） | `{"agent_id": "agent-rmt01", "platform": "corp", "error": "TimeoutError"}` |
-| `remote.delete_failed` | 网页用 | 删平台上的文件副本失败 | 同上 | `agent_id`、`platform`、`error` | `{"agent_id": "agent-rmt01", "platform": "corp", "error": "HTTPError"}` |
-| `remote.files_fallback` | 网页用 | 驱动不支持平台配的传文件方式（`mode`：`upload` / `url`），改让平台自己来取 | 同上 | `agent_id`、`platform`、`mode` | `{"agent_id": "agent-rmt01", "platform": "corp", "mode": "upload"}` |
+| `remote.upload_failed` | 网页用 | 外部平台 Agent 往平台传文件失败 | 看得到这个对话的人（这一轮读过某人不该看的资料时那个人收不到），另加这个 Agent 的所有者和维护人：看不到这个对话的维护人只拿到 `agent_id`、`platform`、`error` / `mode`（没有 `context_id`、`reply_to`） | `agent_id`、`platform`、`error`（错误类型名，不带原文）、`context_id`、`reply_to` | `{"agent_id": "agent-rmt01", "platform": "corp", "error": "TimeoutError", "context_id": "conv-1/agent-rmt01", "reply_to": ["msg-0b850190"]}` |
+| `remote.delete_failed` | 网页用 | 删平台上的文件副本失败 | 这个 Agent 的所有者和维护人 | `agent_id`、`platform`、`error` | `{"agent_id": "agent-rmt01", "platform": "corp", "error": "HTTPError"}` |
+| `remote.files_fallback` | 网页用 | 驱动不支持平台配的传文件方式（`mode`：`upload` / `url`），改让平台自己来取 | 同 `remote.upload_failed` | `agent_id`、`platform`、`mode`、`context_id`、`reply_to` | `{"agent_id": "agent-rmt01", "platform": "corp", "mode": "upload", "context_id": "conv-1/agent-rmt01", "reply_to": ["msg-0b850190"]}` |
 | `remote.refused` | 网页用 | 平台用陌生会话（不是 Matrix 发起的，或那一轮已经结束）回调，被拒 | 同上 | `agent_id`、`reason` | `{"agent_id": "agent-rmt01", "reason": "unknown_session"}` |
 
 ##### 只给本人的
@@ -1044,7 +1051,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 
 | 事件 | 含义 | `data` 结构 | 示例（`data`） |
 |---|---|---|---|
-| `draft.updated` | 助理起草了一条要发进项目的消息，或已发出 / 丢弃 | `user_id`、`draft: {id, agent_id, project_id, project_name, text, status, message_id, …}` | `{"user_id": "user-05730ea0", "draft": {"id": "draft-2a", "project_name": "差旅报销", "text": "@报销助手 帮我报 11 月的打车费", "status": "pending", …}}` |
+| `draft.updated` | 助理起草了一条要发进项目的消息，或已发出 / 丢弃 | `user_id`、`draft: {id, agent_id, project_id, project_name, text, status, message_id, reply_to, …}`（`reply_to`：起草的那一轮在回答助理对话里的哪些消息） | `{"user_id": "user-05730ea0", "draft": {"id": "draft-2a", "project_name": "差旅报销", "text": "@报销助手 帮我报 11 月的打车费", "status": "pending", …}}` |
 | `schedule.updated` | 他的定时建了、改了、删了 | `user_id`、`schedule: {id, title, instruction, cron, at, enabled, agent_name, when, …}`（删掉时是 `{id, deleted: true}`） | `{"user_id": "user-05730ea0", "schedule": {"id": "sch-01", "title": "早报", "cron": "0 9 * * 1-5", "enabled": true, …}}` |
 | `skills.updated` | 他的个人技能变了 | `user_id` | `{"user_id": "user-05730ea0"}` |
 | `connection.updated` | 他的连接器授权变了 | `user_id`、`connection_id` | `{"user_id": "user-05730ea0", "connection_id": "conn-7d"}` |
@@ -1094,7 +1101,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 
 | 顺序 | 事件 | 谁收得到 | 说明 |
 |---|---|---|---|
-| 1 | `tool.call`（`call_id`、`tool`、`input` 原始参数） | 只给 Agent 的所有者 | 调用开始 |
+| 1 | `tool.call`（`call_id`、`tool`、`input` 原始参数） | 看得到对话的人（这一轮读过某人不该看的资料时那个人收不到） | 调用开始 |
 | 2 | `run.progress`，`step.kind == "tool"`（`call_id`、`tool`、`brief`、`status: running`） | 看得到对话的人 | 同一次调用，只有一行摘要；业务系统、网页都用它 |
 | 3 | `question.updated` / `approval.updated`（只在 `ask_user_question`、要审批的调用时） | 问题交给的人 / 审批的决定人 | 这次调用停下来等人；对象里没有 `call_id`，用 `context_id` 对上（同一个执行上下文同时最多一个在等） |
 | 4 | `run.progress`，`step.kind == "result"`（`call_id`、`status`） | 看得到对话的人 | 调用结束：按 `call_id` 把第 2 步的状态改成 `completed` / `failed` |
