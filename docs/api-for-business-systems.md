@@ -746,6 +746,7 @@ curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=1042&until=idle" $A
 | `stoppable` | string[] | 这个用户能终止的正在回答的 Agent（`POST …/seats/{agent_id}/stop`）：只有 @ 它的人（这一轮在回答谁的消息；没有在回答任何人时是 Agent 的所有者） |
 | `workdirs` | string[] | 这个用户看得到工作目录的 Agent：看得到这个会话的人都看得到；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者 |
 | `typing` | object | `{Agent id: {stream_id, text}}`：正在逐字输出、还没说完的那一段（看得到 `live` 的人；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者，`live` 里中途的话 `text` 一步也一样）。中途连上时先显示它，再接 `message.delta` |
+| `working_on` | string[] | 这个会话此刻在处理的用户消息（同 `conversation.updated` 的 `reply_to` 快照）：断线重连、刚打开会话时用它对上 |
 | `questions` | 提问对象[] | 这个会话里等这个用户回答的提问；每项另有 `can_answer` |
 | `senders` | object | `{用户 id: 邮箱}`：消息里出现过的发送人 |
 | `seq` | integer | 这份详情对应的事件序号：用 `GET /api/events?conversation=<id>&since=<seq>` 接着收，不漏（最多重复一条，按 `id` 去重） |
@@ -963,8 +964,10 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
   运行过程（`run.progress`、`message.delta`、`run.stopping` 和运行细节，含 `remote.upload_failed`、`remote.files_fallback`）、
   委托（`task.*` 的 `task.reply_to`、`knowledge.shared`）、提问（`question.reply_to`）、审批（`approval.reply_to`）、
   确认卡（`held.reply_to`）、提议（`proposal.reply_to`）、助理草稿（`draft.reply_to`）、消息（`message.reply_to`）。
-  会话事件也带：`conversation.updated` 的 `reply_to` 是这个会话**现在在处理**的用户消息，回到 `idle` 那条是**刚做完的**那些
-  （客户端据此知道哪个问题做完了）；`conversation.deleted` 是 `[]`（只有归档、空闲的会话能删）。
+  会话事件也带：`conversation.updated` 的 `reply_to` 是这个会话**此刻**在处理哪些用户消息的**快照**（空闲时 `[]`），
+  这个集合一变就推一条（状态没变也推）；**一个问题从集合里出来，就是它做完了**，不用等同一会话里别的问题。
+  出来的原因看会话对象：`blocked` 为真、有一条 `reply_to` 相同的 `role: system` 失败说明，是停在了失败上；否则是答完了。
+  会话详情的 `working_on` 是同一份快照（断线重连时用它对上）。`conversation.deleted` 是 `[]`（只有归档、空闲的会话能删）。
   这一轮没在回答任何人（定时、插件叫来看）时是 `[]`；
   委托交回后汇总的那一轮、续接的那一轮沿用原来的；委托里是委托链起点上那一轮的。
   看得到事件、看不到它所在对话的人（比如执行方 Agent 的所有者看不到发起委托的项目会话）收到的事件里**没有** `reply_to`（不变量 18）。
@@ -974,7 +977,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | 事件 | 稳定程度 | 含义 | 谁收得到 | `data` 结构 | 示例（`data`） |
 |---|---|---|---|---|---|
 | `message.added` | 稳定 | 对话里多了一条消息（人发的、Agent 的回答、系统说明、成员变动等事件） | 看得到这个对话、也看得到这条消息的人（消息带 `audience` 的只给那几个人，如审批说明只给决定人、“有问题要问…”只给问题交给的人） | `conversation_id`：string，哪个对话<br>`message`：消息对象，已按这个用户裁剪（见下方“消息的裁剪”） | `{"conversation_id": "conv-fdfe42ba", "message": {"id": "msg-91f0", "role": "agent", "text": "打车费凭发票和行程单报销……", "agent_id": "agent-b5b043fe", "user_id": null, "mentions": [], "attachments": [], "steps": [], "wake": [], "task_ids": [], "answers": null, "reply_to": ["msg-0b850190"], "stream_id": "st-7c1a90e2", "ts": 1795678011.3}}` |
-| `conversation.updated` | 稳定 | 对话的状态（`idle` / `thinking` / `waiting`）、标题、默认成员、归档、中断变了 | 看得到这个对话的人 | `conversation`：会话对象（摘要），`seats` 只含这个用户能管的 Agent，`resumable` 是他能续接的<br>`reply_to`：string[]，这个会话现在在处理的用户消息（正在跑的那一轮、收件箱里排着的、没做完的委托）；回到 `idle` 那条是刚做完的那些；空闲时别的变化（改名、归档）是 `[]` | `{"reply_to": ["msg-0b850190"], "conversation": {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe", "title": "出差的打车费怎么报", "owner_id": "user-05730ea0", "status": "idle", "archived": false, "blocked": false, "resumable": [], "message_count": 4, "last_message": "打车费凭发票……", "seats": {}, "created_at": 1795677856.26, "updated_at": 1795678011.3}}` |
+| `conversation.updated` | 稳定 | 对话的状态（`idle` / `thinking` / `waiting`）、标题、默认成员、归档、中断变了 | 看得到这个对话的人 | `conversation`：会话对象（摘要），`seats` 只含这个用户能管的 Agent，`resumable` 是他能续接的<br>`reply_to`：string[]，快照：这个会话此刻在处理的用户消息（正在跑的那一轮、收件箱里排着的、没做完的委托），空闲时 `[]`。集合变了就推一条（状态没变也推）；一个问题从里面出来就是做完了（`blocked` 时是停在失败上） | `{"reply_to": ["msg-0b850190"], "conversation": {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe", "title": "出差的打车费怎么报", "owner_id": "user-05730ea0", "status": "idle", "archived": false, "blocked": false, "resumable": [], "message_count": 4, "last_message": "打车费凭发票……", "seats": {}, "created_at": 1795677856.26, "updated_at": 1795678011.3}}` |
 | `message.delta` | 稳定 | **临时事件**：Agent 正在逐字输出的一段又多了几个字，做打字机效果用 | 同 `run.progress`；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者 | `context` / `context_id`、`agent_id`、`conversation_id`、`reply_to`、`stream_id`、`offset`、`text`、`done`、`discarded`（见下方“逐字输出”） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "conversation_id": "conv-fdfe42ba", "stream_id": "st-7c1a90e2", "offset": 6, "text": "和行程单报销，", "done": false, "discarded": false}` |
 | `conversation.deleted` | 稳定 | 对话被删了 | 所有用户（对话已经不在，只带 id，不泄露内容） | `conversation_id`：string<br>`reply_to`：`[]`（只有归档、空闲的会话能删，没有在处理的消息） | `{"conversation_id": "conv-fdfe42ba", "reply_to": []}` |
 

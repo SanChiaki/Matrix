@@ -149,29 +149,79 @@ def test_delete_removes_the_conversation_directories(tmp_path: Path):
 
 
 def test_conversation_events_say_what_they_are_working_on(tmp_path: Path):
-    """conversation.updated 带 reply_to：这个会话现在在处理哪些用户消息；回到 idle 时是刚做完的那些。
-    conversation.deleted 带空的 reply_to（只有归档、空闲的会话能删）。"""
-    net = Network(ScriptedRuntime(lambda call: "好"), tmp_path, seed=False)
+    """conversation.updated 的 reply_to 是快照：这个会话此刻在处理哪些用户消息，空闲时是 []；集合一变就推（状态没变也推）。
+    一个问题从里面出来就是做完了：先答完的不用等后面的。会话详情的 working_on 是同一份快照。
+    conversation.deleted 带 []（空的不会被去掉）。"""
+    gate, entered = threading.Event(), threading.Event()
+
+    def handler(call: ScriptCall) -> str:
+        if "第一个问题" in call.prompt and "第二个问题" not in call.prompt:
+            entered.set()
+            assert gate.wait(10)
+        return "好"
+
+    net = Network(ScriptedRuntime(handler), tmp_path, seed=False)
     alice, = users(net, "alice@x.io")
     a = net.create_agent("A", "a", [], [], actor=alice)
     net.direct_chat(a.id, actor=alice)
     s = net.direct_chat(a.id, actor=alice, new=True)
     seq = net.bus.last_seq
-    m = net.send_message(s.id, "打车费怎么报", background=False, actor=alice)
-    ups = [e.data for e in net.bus.since(seq) if e.type == "conversation.updated"]
-    busy = [u for u in ups if u["conversation"]["status"] != "idle"]
-    assert busy and all(u["reply_to"] == [m.id] for u in busy)
-    done = [u for u in ups if u["conversation"]["status"] == "idle"][-1]
-    assert done["reply_to"] == [m.id]                                           # 回到 idle：刚做完的
-    assert net.event_view("conversation.updated", done, alice)["reply_to"] == [m.id]
+    q1 = net.send_message(s.id, "第一个问题", actor=alice)
+    assert entered.wait(10)                                                   # Q1 这一轮已经在跑
+    q2 = net.send_message(s.id, "第二个问题", actor=alice)                     # Q1 在跑时进来，排到下一轮
+    assert net.conversation_detail(s.id, alice)["working_on"] == [q1.id, q2.id]
+    gate.set()
+    net.wait_quiet()
+    snaps = [e.data["reply_to"] for e in net.bus.since(seq) if e.type == "conversation.updated"]
+    assert [q1.id] in snaps and [q1.id, q2.id] in snaps                       # Q2 进来：状态没变也推了一次
+    assert [q2.id] in snaps                                                   # Q1 答完、Q2 还在：Q1 先出来
+    assert snaps[-1] == [] and net.conversation_detail(s.id, alice)["working_on"] == []
+    assert snaps.index([q2.id]) > snaps.index([q1.id, q2.id])
     seq = net.bus.last_seq
-    net.update_session(s.id, title="打车费", actor=alice)                        # 空闲时改名：没有在处理的
+    net.update_session(s.id, title="打车费", actor=alice)                        # 空闲时改名：[]
     assert next(e.data for e in net.bus.since(seq) if e.type == "conversation.updated")["reply_to"] == []
     net.update_session(s.id, archived=True, actor=alice)
     seq = net.bus.last_seq
     net.delete_conversation(s.id, actor=alice)
-    assert next(e.data for e in net.bus.since(seq) if e.type == "conversation.deleted")["reply_to"] == []
+    gone = next(e.data for e in net.bus.since(seq) if e.type == "conversation.deleted")
+    assert net.event_view("conversation.deleted", gone, alice)["reply_to"] == []
 
+
+def test_a_failed_round_leaves_the_snapshot_and_shows_as_blocked(tmp_path: Path):
+    """一轮失败：那个问题从快照里出来（不再处理），会话 blocked，失败说明的 reply_to 就是它——客户端据此和“答完了”区分。"""
+    def handler(call: ScriptCall) -> str:
+        call.fail("RUNTIME_ERROR: boom")
+
+    net = Network(ScriptedRuntime(handler), tmp_path, seed=False)
+    alice, = users(net, "alice@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    dm = net.direct_chat(a.id, actor=alice)
+    seq = net.bus.last_seq
+    q = net.send_message(dm.id, "看看", background=False, actor=alice)
+    last = [e.data for e in net.bus.since(seq) if e.type == "conversation.updated"][-1]
+    assert last["reply_to"] == [] and last["conversation"]["blocked"]
+    fail = next(m for m in reversed(dm.messages) if m.role == "system")
+    assert fail.reply_to == [q.id]
+
+
+def test_tasks_by_conversation_index_stays_in_step(tmp_path: Path):
+    """按对话找委托的索引：新委托（经 _save_task 或直接放进来的）都找得到，结果和全量扫描一样。"""
+    from matrix.models import Delegation, Task, TaskStatus
+    net = Network(ScriptedRuntime(lambda call: "好"), tmp_path, seed=False)
+    alice, = users(net, "alice@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    dm = net.direct_chat(a.id, actor=alice)
+    mk = lambda i, conv: Task(id=f"task-ix{i}", conversation_id=conv, project_id="p", delegator_id=a.id,  # noqa: E731
+                              delegatee_id=a.id, parent_task_id=None, depth=1, status=TaskStatus.RUNNING, owners=[alice],
+                              delegation=Delegation(mission="m", authority=[], constraints=[], expected_outcome="o"))
+    with net._lock:
+        assert net._tasks_in(dm.id) == []
+    net._save_task(mk(1, dm.id), created=True)
+    net.store.tasks["task-ix2"] = mk(2, dm.id)                                # 绕过 _save_task 放进来的
+    net._save_task(mk(3, "conv-other"), created=True)
+    with net._lock:
+        assert {t.id for t in net._tasks_in(dm.id)} == {"task-ix1", "task-ix2"}
+        assert {t.id for t in net._tasks_in(dm.id)} == {t.id for t in net.store.tasks.values() if t.conversation_id == dm.id}
 
 def test_held_proposal_and_draft_carry_reply_to(tmp_path: Path):
     """出自某一轮的确认卡（held.updated）、提议（proposal.updated）、助理草稿（draft.updated 与那条事件消息）都带这一轮的 reply_to。"""
