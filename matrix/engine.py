@@ -2448,7 +2448,7 @@ class Network:
             self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id,
                                        text=f"{agent.name} 想用连接器「{name}」" + (f"：{reason}" if reason else "")
                                        + "。可以在「连接器」页授权并勾给它；有别人的项目里，用到时网络会先问你（也可以在项目页的连接器面板里设好）。",
-                                       audience=owner, private_to=owner, reply_to=self._ctx_reply_to(ctx)))
+                                       private_to=owner, reply_to=self._ctx_reply_to(ctx)))  # 跟着对话走
         self.bus.emit("connector.suggested", agent_id=agent.id, context=ctx.kind, context_id=ctx.id, reply_to=self._ctx_reply_to(ctx), connector=name)
         return f"已提醒你的所有者需要「{name}」。授权之前，这一轮用现有的能力继续。", False
 
@@ -5360,8 +5360,7 @@ class Network:
         if any(m.role == "system" and m.text == text for m in conv.messages[-3:]):
             return
         self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id, text=text,
-                                   audience=[agent.owner_id] if agent.owner_id else [],
-                                   reply_to=self._seat_waiting(conv, agent.id)))
+                                   reply_to=self._seat_waiting(conv, agent.id)))  # 排队说明跟着对话走
 
     def _round_safe(self, kind: str, cid: str) -> None:
         run_state, rid = "failed", None
@@ -5760,7 +5759,7 @@ class Network:
             self._goal_track(seat, res.tool_calls, ctx.reply_to)
             if self._goal_continue(seat) == "limit":  # 续到上限还没完成：停下，告诉所有者
                 self._append(conv, Message(id=new_id("msg"), role="event", agent_id=agent.id,
-                                           text=format_goal_limit(agent.name, seat.goal), audience=owner_only,
+                                           text=format_goal_limit(agent.name, seat.goal),  # 跟着对话走
                                            reply_to=list(ctx.reply_to)))
             files = list(ctx.sent)  # send_file 发出的文件：附在这一轮的回复上（发了文件就不算“没话说”）
             if scheduled_only and res.final_text.strip().rstrip("。.") == NOTHING_NEW and not files:
@@ -6324,8 +6323,7 @@ class Network:
         if any(m.role == "system" and m.text == text for m in conv.messages[-3:]):
             return
         self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id, text=text,
-                                   audience=[agent.owner_id] if agent.owner_id else [],
-                                   reply_to=self._seat_waiting(conv, agent.id)))
+                                   reply_to=self._seat_waiting(conv, agent.id)))  # 排队说明跟着对话走
 
     def _sandbox_wake(self) -> None:
         """一轮结束、有位置腾出来了：排队的委托与席位重新调度（满了的会再回到等待）。"""
@@ -6545,7 +6543,7 @@ class Network:
         if agent is None or conv is None:
             return
         self.bus.emit("gateway.budget", agent_id=agent.id, context_id=cid, reply_to=reply_to)
-        self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id, audience=[agent.owner_id] if agent.owner_id else [],
+        self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id,  # 跟着对话走
                                    reply_to=list(reply_to),
                                    text=f"{agent.name} 这一轮发往外部网站的请求超过了出网预算，这一轮的公网读已停（防止把内容成批带出去）。"
                                         "下一轮重新计算；常用的站点可以请部署方加进白名单。"))
@@ -7627,6 +7625,15 @@ class Network:
         if reply:
             d["reply_to"] = list(t.reply_to)
         return d
+
+    def _task_detail_ok(self, t: Task, actor: str | None) -> bool:
+        """调用方持有锁。委托里的运行细节、还没交付的正文给不给这个人：执行方的所有者总给；别人在执行方这个会话读过
+        他不该看的资料时不给（不变量 22，口径同委托工作目录的确认前不可看）。"""
+        a = self.store.agents.get(t.delegatee_id or "")
+        if actor is None or a is None or self.can_watch(a, actor, task=t):
+            return True
+        return not (t.session_sources and flow.passes(t.session_sources, {actor}, self._present(a),
+                                                       self._granted(t.project_id, a.id)))
 
     def _scrub_reply_to(self, d: dict[str, Any], actor: str | None) -> dict[str, Any]:
         """调用方持有锁。reply_to 是对话里的消息 id：看不到那个对话的人（被 @ 进项目会话的 Agent 的所有者、执行方的所有者、
@@ -10831,23 +10838,27 @@ class Network:
                 t = self.store.tasks[task_id]
                 if not self.can_see_task(t, actor):
                     return None
-                if ev_type in RAW_RUN_EVENTS:  # 带原始工具参数等运行细节：只给执行方的所有者
-                    a = self.store.agents.get(t.delegatee_id or "")
-                    return data if a is None or self.can_watch(a, actor, task=t) else None
-                return data  # 委托的过程、状态：看得到这个委托的人
+                # 委托的过程、状态、运行细节：看得到这个委托的人。运行细节与还没交付的正文（中途的话、逐字输出）
+                # 在执行方读过这个人不该看的资料时只给执行方的所有者（不变量 22，同 sees_reply_text）
+                text = ev_type == "message.delta" or (ev_type == "run.progress" and (data.get("step") or {}).get("kind") == "text")
+                if ev_type in RAW_RUN_EVENTS or text:
+                    return data if self._task_detail_ok(t, actor) else None
+                return data
             if isinstance(ctx_id, str) and "/" in ctx_id:  # 席位的运行过程：跟着对话走；其余运行事件只给 Agent 的所有者
                 conv_id, _, agent_id = ctx_id.partition("/")
                 c = self.store.conversations.get(conv_id)
                 a = self.store.agents.get(agent_id)
+                if ev_type in AGENT_RUN_EVENTS and a is not None and self.can_use_agent(a, actor):
+                    return data  # 外部平台传文件的问题：维护人不在这个对话里也照样收（reply_to 推送前按人去掉）
                 if c is not None and not self.can_see_conv(c, actor):
                     return None
-                if ev_type not in RAW_RUN_EVENTS and c is not None:  # 过程、逐字输出、正在停：跟着对话走
+                if c is not None:  # 过程、逐字输出、运行细节：都跟着对话走
                     if not self.sees_process(a, actor, c):
                         return None
                     text = ev_type == "message.delta" or (ev_type == "run.progress" and (data.get("step") or {}).get("kind") == "text")
-                    return data if not text or self.sees_reply_text(a, actor, c) else None  # 还没交付的正文（不变量 22）
-                return data if a is None or (self.can_watch(a, actor, c) if c is not None else self.can_use_agent(a, actor)) \
-                    else None
+                    # 还没交付的正文与运行细节（工具原始参数、错误原文、文件名……）：这一轮读过这个人不该看的资料时只给所有者（不变量 22）
+                    return data if not (text or ev_type in RAW_RUN_EVENTS) or self.sees_reply_text(a, actor, c) else None
+                return data if a is None or self.can_use_agent(a, actor) else None
             conv_id = data.get("conversation_id") or (data.get("conversation") or {}).get("id")
             if conv_id is not None:
                 c = self.store.conversations.get(conv_id)
@@ -11172,11 +11183,13 @@ def _safe(key: str) -> str:
 MAX_STEPS = 200  # 单轮最多保留的过程条目
 READ_LIMIT = 20_000  # read_matrix_file 一次最多返回多少个字符（超出的分页接着读）
 READ_MAX_BYTES = 2_000_000  # read_matrix_file 能直接读的文件上限：再大的不进模型上下文
-# 只给 Agent 的所有者的运行事件：带原始工具参数（tool.call）、这一轮的权限与模型（runtime.invoke）、重试的错误原文、
-# 技能被盖住、提醒去授权连接器、越权留痕、文件来源、私有目录冲突等运行细节。其余的（过程、逐字输出、正在停）跟着对话走
+# 运行细节：带原始工具参数（tool.call）、这一轮的权限与模型（runtime.invoke）、重试的错误原文、技能被盖住、
+# 提醒去授权连接器、越权留痕、文件来源、私有目录冲突、外部平台传文件的问题等。和过程一样跟着对话走（看得到对话的人都收得到）；
+# 这一轮读过这个人不该看的资料时只给所有者（不变量 22：原始参数、错误原文里可能带着那份资料）
 RAW_RUN_EVENTS = frozenset({"runtime.invoke", "tool.call", "run.retry", "skills.shadowed", "connector.suggested",
                             "authority.violation", "approval.refused", "home.conflict", "file.fetched", "remote.file",
-                            "gateway.budget"})
+                            "gateway.budget", "remote.upload_failed", "remote.files_fallback"})
+AGENT_RUN_EVENTS = frozenset({"remote.upload_failed", "remote.files_fallback"})  # 另外给这个 Agent 的维护人
 DELTA_FLUSH_S = 0.08  # 逐字输出至少攒这么久才推一次 message.delta（一个字一条会把连接和浏览器压垮）
 STATUS_LOG = 32  # 每个对话记下的最近几次状态变化（事件流 until=idle 判断 since 那一刻在不在忙）
 

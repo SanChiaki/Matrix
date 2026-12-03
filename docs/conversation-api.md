@@ -424,7 +424,7 @@ sequenceDiagram
 - 怎么把问题卡片和过程里的那一步对上：过程里 `ask_user_question` 那一步（`step.kind == "tool"`）和它结束时的 `result` 一步 `call_id` 相同；
   提问对象没有 `call_id`（问题是提问插件直接交给网络的，拿不到调用 id），用 `context_id` 对：工具在等回答时那一轮停着，
   同一个 `context_id` 同时最多只有一个 `pending` 的提问。`reply_to` 告诉你它是哪个问题引出的。
-- Agent 的所有者另外收到 `tool.call`（`tool: "ask_user_question"`、同一个 `call_id`、`input` 里是原始的问题），只给所有者，业务系统用 `run.progress` 就够了。
+- 另有 `tool.call`（`tool: "ask_user_question"`、同一个 `call_id`、`input` 里是原始的问题），同样推给看得到会话的人；业务系统用 `run.progress` 就够了。
 - 项目会话里，会话主人的下一条消息就算回答，不再为它另排一轮。
 - 不想回答：`POST /api/questions/{question_id} {decline: true}`，Agent 拿到“没有得到回答”，自己决定怎么继续。60 分钟没人答也作废。
 - 委托里的执行方提问，先问委托方 Agent，委托方决定不了才转给人，转过来的提问同样出现在这个会话里。

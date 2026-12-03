@@ -212,3 +212,31 @@ def test_held_proposal_and_draft_carry_reply_to(tmp_path: Path):
     assert drafts and drafts[0]["reply_to"] == [m3.id]
     ev = next(x for x in home.messages if x.role == "event" and x.draft_id)
     assert ev.reply_to == [m3.id]
+
+
+def test_run_details_follow_the_conversation_except_unconfirmed_reads(tmp_path: Path):
+    """运行细节（tool.call 等）跟着对话走：群里的人都收得到；这一轮读过某人不该看的资料时，那个人收不到（不变量 22）。
+    委托里也一样：执行方会话读过某人不该看的资料时，运行细节只给执行方的所有者。"""
+    from matrix import flow
+    from matrix.models import Delegation, Task, TaskStatus
+    net = Network(ScriptedRuntime(lambda call: "好"), tmp_path, seed=False)
+    alice, bob = users(net, "alice@x.io", "bob@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    g, chat = joint(net, alice, "bob@x.io", bob, [a.id])
+    ev = {"context": "seat", "context_id": f"{chat.id}/{a.id}", "agent_id": a.id, "conversation_id": chat.id,
+          "tool": "read_file", "input": "{\"path\": \"x\"}", "reply_to": []}
+    with net._lock:
+        net._seat(chat, a.id)
+    assert net.event_view("tool.call", ev, bob) is not None
+    chat.seats[a.id].session_sources = [flow.ME]                              # 读过 alice 私下的资料
+    assert net.event_view("tool.call", ev, bob) is None and net.event_view("tool.call", ev, alice) is not None
+    chat.seats[a.id].session_sources = []
+    t = Task(id="task-raw1", conversation_id=chat.id, project_id=g.id, delegator_id=a.id, delegatee_id=a.id,
+             parent_task_id=None, depth=1, status=TaskStatus.RUNNING, owners=[alice],
+             delegation=Delegation(mission="m", authority=[], constraints=[], expected_outcome="o"))
+    net.store.tasks[t.id] = t
+    tev = {"context": "task", "context_id": t.id, "agent_id": a.id, "tool": "read_file", "input": "x", "reply_to": []}
+    assert net.event_view("tool.call", tev, bob) is not None
+    t.session_sources = [flow.ME]
+    assert net.event_view("tool.call", tev, bob) is None and net.event_view("tool.call", tev, alice) is not None
+    assert net.event_view("run.progress", {**tev, "step": {"kind": "text", "text": "x"}}, bob) is None
