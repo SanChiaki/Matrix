@@ -311,6 +311,7 @@ class Network:
         # 运行中的执行上下文 id → 正在逐字输出的那一段：{stream_id, text, sent（已推出去的字数）, at（上次推的时间）}；不持久化
         self._drafts: dict[str, dict[str, Any]] = {}
         self._status_log: dict[str, list[tuple[int, str]]] = {}  # 对话 → 最近的状态变化（事件序号, 新状态），不持久化
+        self._conv_working: dict[str, list[str]] = {}  # 对话 → 上一次推送时它在处理的用户消息（回到 idle 时报“刚做完的”），不持久化
         self._running: set[str] = set()   # 正在跑一轮的执行上下文 id
         self._waking = 0                   # 一轮结束后正在唤醒排队的沙箱运行（还没登记进 _running）：wait_quiet 也要等
         self._stops: dict[str, threading.Event] = {}  # 正在跑的一轮 -> 人终止它的信号（stop_run）
@@ -733,7 +734,7 @@ class Network:
             conv = self._project_chat(g)  # 助理不跟着进来：开项目会话时才问（不变量 18）
             self.store.save()
         self.bus.emit("project.updated", project=g.to_dict())
-        self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+        self.bus.emit("conversation.updated", **self._conv_event(conv))
         return g
 
     def update_project(self, project_id: str, name: str | None = None, description: str | None = None,
@@ -824,7 +825,7 @@ class Network:
     def _emit_project_chat(self, g: Project) -> None:
         conv = self._project_chat_of(g.id)
         if conv is not None:
-            self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+            self.bus.emit("conversation.updated", **self._conv_event(conv))
 
     def delete_project(self, project_id: str, actor: str | None = None) -> None:
         with self._lock:
@@ -2447,7 +2448,7 @@ class Network:
             self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id,
                                        text=f"{agent.name} 想用连接器「{name}」" + (f"：{reason}" if reason else "")
                                        + "。可以在「连接器」页授权并勾给它；有别人的项目里，用到时网络会先问你（也可以在项目页的连接器面板里设好）。",
-                                       audience=owner, private_to=owner))
+                                       audience=owner, private_to=owner, reply_to=self._ctx_reply_to(ctx)))
         self.bus.emit("connector.suggested", agent_id=agent.id, context=ctx.kind, context_id=ctx.id, reply_to=self._ctx_reply_to(ctx), connector=name)
         return f"已提醒你的所有者需要「{name}」。授权之前，这一轮用现有的能力继续。", False
 
@@ -3712,7 +3713,7 @@ class Network:
             self._new_schedule(user_id, a.id, "早报", MORNING_BRIEF, "0 9 * * 1-5", None, "signup")
             self.store.save()
         self.bus.emit("agent.updated", agent=a.to_dict())
-        self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+        self.bus.emit("conversation.updated", **self._conv_event(conv))
         return a
 
     def _bring_assistant(self, g: Project, user_id: str | None) -> AgentNode | None:
@@ -3762,7 +3763,7 @@ class Network:
         if joined:
             self.bus.emit("project.updated", project=g.to_dict())
             self._emit_project_chat(g)
-        self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+        self.bus.emit("conversation.updated", **self._conv_event(conv))
         return conv
 
     def sessions(self, project_id: str, actor: str | None = None) -> list[dict[str, Any]]:
@@ -3783,7 +3784,7 @@ class Network:
                 self._update_dm_session(conv, title, archived, actor, agent)
             else:
                 self._update_project_session(conv, title, archived, actor, agent)
-        self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+        self.bus.emit("conversation.updated", **self._conv_event(conv))
         return conv
 
     def _update_project_session(self, conv: Conversation, title: str | None, archived: bool | None,
@@ -3911,7 +3912,7 @@ class Network:
             if created:
                 self.store.save()
         if created:
-            self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+            self.bus.emit("conversation.updated", **self._conv_event(conv))
         return conv
 
     def _ensure_dm(self, a: AgentNode, user_id: str | None) -> Conversation:
@@ -4011,9 +4012,11 @@ class Network:
         return conv
 
     def _home_event(self, conv: Conversation, text: str, agent_id: str | None = None,
-                    draft_id: str | None = None) -> Message:
-        """调用方持有锁。助理对话里记一条事件（新建 / 取消定时、起草了消息）：主人看得到，助理下一轮也看得到。"""
-        m = Message(id=new_id("msg"), role="event", text=text, agent_id=agent_id, draft_id=draft_id)
+                    draft_id: str | None = None, reply_to: list[str] | None = None) -> Message:
+        """调用方持有锁。助理对话里记一条事件（新建 / 取消定时、起草了消息）：主人看得到，助理下一轮也看得到。
+        reply_to：出自某一轮时是那一轮的回答对象（起草）。"""
+        m = Message(id=new_id("msg"), role="event", text=text, agent_id=agent_id, draft_id=draft_id,
+                    reply_to=list(reply_to or []))
         conv.messages.append(m)
         conv.updated_at = time.time()
         return m
@@ -4562,11 +4565,11 @@ class Network:
                 return f"已经有 {len(pending)} 条草稿等所有者确认：先请所有者处理掉一些", True
             self._project_chat(g)
             d = Draft(id=new_id("draft"), owner_id=conv.owner_id or "", agent_id=ctx.agent_id, project_id=g.id,
-                      text=text, home_id=conv.id)
+                      text=text, home_id=conv.id, reply_to=self._ctx_reply_to(ctx))
             self.store.drafts[d.id] = d
             view = self.draft_view(d)
             m = self._home_event(conv, f"{self._name(ctx.agent_id)} 起草了一条发往「{g.name}」群聊的消息，等你确认",
-                                 ctx.agent_id, d.id)
+                                 ctx.agent_id, d.id, reply_to=d.reply_to)
             self.store.save()
         self.bus.emit("message.added", conversation_id=conv.id, message=_msg(m))
         self.bus.emit("draft.updated", user_id=d.owner_id, draft=view)
@@ -4861,7 +4864,7 @@ class Network:
             if changed:
                 self.store.save()
         for c in changed:
-            self.bus.emit("conversation.updated", conversation=c.to_dict(full=False))
+            self.bus.emit("conversation.updated", **self._conv_event(c))
         return conv
 
     def create_conversation(self, project_id: str | None = None, agent_id: str | None = None,
@@ -4887,7 +4890,7 @@ class Network:
             conv.file_refs, conv.remote_files = {}, {}
             self._prune_attachments(conv.id)
             self.store.save()
-        self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+        self.bus.emit("conversation.updated", **self._conv_event(conv))
 
     def delete_conversation(self, conv_id: str, actor: str | None = None) -> None:
         """只能删除已归档的对话；群聊随项目存在，私聊随 Agent 存在，要清掉记录用 clear_conversation。"""
@@ -4897,13 +4900,14 @@ class Network:
                 raise NetworkError("群聊随项目存在、私聊主会话随 Agent 存在，不能删除；可以清空聊天记录（另开的会话先归档再删）")
             del self.store.conversations[conv_id]
             self._status_log.pop(conv_id, None)
+            self._conv_working.pop(conv_id, None)
             self._prune_attachments(conv_id)
             self.store.save()
             self._forget_platform_uploads(conv)
             dirs = self._conversation_dirs(conv)
         for d in dirs:  # 锁外删：目录可能很大
             shutil.rmtree(d, ignore_errors=True)
-        self.bus.emit("conversation.deleted", conversation_id=conv_id)
+        self.bus.emit("conversation.deleted", conversation_id=conv_id, reply_to=[])  # 只有归档、空闲的对话能删：没有在处理的消息
 
     def _conversation_dirs(self, conv: Conversation) -> list[Path]:
         """调用方持有锁。删掉一个对话时一起删的本机目录：席位工作目录（`conversations/<id>/`，旧数据的席位目录也算，
@@ -5000,7 +5004,7 @@ class Network:
             self.store.save()
         self.bus.emit("message.added", conversation_id=conv.id, message=_msg(msg))
         if renamed:
-            self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+            self.bus.emit("conversation.updated", **self._conv_event(conv))
         if answering is not None:
             self._close_question(answering.id, "answered", answers=_free_answers(answering, msg.text), by=actor)
         for aid in targets:
@@ -5356,7 +5360,8 @@ class Network:
         if any(m.role == "system" and m.text == text for m in conv.messages[-3:]):
             return
         self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id, text=text,
-                                   audience=[agent.owner_id] if agent.owner_id else []))
+                                   audience=[agent.owner_id] if agent.owner_id else [],
+                                   reply_to=self._seat_waiting(conv, agent.id)))
 
     def _round_safe(self, kind: str, cid: str) -> None:
         run_state, rid = "failed", None
@@ -5407,6 +5412,7 @@ class Network:
                 conv.seats[agent_id].blocked = f"网络内部错误：{e!r}"
                 owner = self.store.agents[agent_id].owner_id if agent_id in self.store.agents else None
             self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent_id,
+                                       reply_to=list(conv.seats[agent_id].reply_to),
                                        text=f"（{self._name(agent_id)}：网络内部错误 {e!r}）",
                                        private_to=[owner] if owner else []))  # 失败说明跟着对话走
         else:
@@ -5417,6 +5423,46 @@ class Network:
             return cid.partition("/")[0]
         t = self.store.tasks.get(cid)
         return t.conversation_id if t else None
+
+    def _working_on(self, conv: Conversation) -> list[str]:
+        """调用方持有锁。这个对话现在在处理哪些用户消息（Message.reply_to 的口径）：正在跑的席位这一轮的回答对象、
+        席位收件箱里排着的（@ 它的消息、交回 / 失败的委托记着的、插件分派的、长期目标的）、还没做完的委托记着的。"""
+        out: list[str] = []
+        for a, seat in conv.seats.items():
+            if seat_id(conv.id, a) in self._running:
+                out += seat.reply_to
+            if seat.blocked:
+                continue
+            for it in seat.inbox:
+                if it.get("kind") in ("mention", "route") and it.get("message_id"):
+                    out.append(it["message_id"])
+                elif it.get("kind") in ("delivered", "failed") and (t := self.store.tasks.get(it.get("task_id", ""))):
+                    out += t.reply_to
+                elif it.get("kind") == "goal":
+                    out += list(seat.goal.get("reply_to") or [])
+        out += [x for t in self.store.tasks.values() if t.conversation_id == conv.id
+                and t.status in (TaskStatus.RUNNING, TaskStatus.WAITING, TaskStatus.IN_REVIEW) for x in t.reply_to]
+        users = {m.id for m in conv.messages if m.role == "user"}
+        return [x for x in _dedup(out) if x in users]
+
+    def _seat_waiting(self, conv: Conversation, agent_id: str) -> list[str]:
+        """调用方持有锁。这个席位收件箱里排着的、等它回答的用户消息（排队说明的 reply_to）。"""
+        seat = conv.seats.get(agent_id)
+        out = [it["message_id"] for it in (seat.inbox if seat else []) if it.get("kind") in ("mention", "route")
+               and it.get("message_id")]
+        return _dedup(out) or (list(seat.reply_to) if seat else [])
+
+    def _conv_event(self, conv: Conversation) -> dict[str, Any]:
+        """conversation.updated 的 data：会话对象（摘要）+ reply_to（这个会话现在在处理哪些用户消息；
+        回到 idle 时是刚做完的那些，客户端据此知道哪个问题做完了）。"""
+        with self._lock:
+            now = self._working_on(conv)
+            if now:
+                self._conv_working[conv.id] = now
+                reply_to = now
+            else:
+                reply_to = self._conv_working.pop(conv.id, []) if conv.status == "idle" else []
+            return {"conversation": conv.to_dict(full=False), "reply_to": reply_to}
 
     def _refresh_conv(self, conv_id: str | None) -> None:
         """对话状态：thinking（有席位在跑一轮）> waiting（还有没做完的工作）> idle。
@@ -5451,7 +5497,7 @@ class Network:
                 return
             conv.status = status
             self.store.save()
-        ev = self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+        ev = self.bus.emit("conversation.updated", **self._conv_event(conv))
         with self._lock:
             log = self._status_log.setdefault(conv.id, [])
             bisect.insort(log, (ev.seq, status))
@@ -5532,7 +5578,7 @@ class Network:
         for kind, cid in wake:
             self.bus.emit("task.updated" if kind == "task" else "conversation.updated",
                           **({"task": self._task_dict(self.store.tasks[cid], reply=True)} if kind == "task"
-                             else {"conversation": self.store.conversations[cid.partition("/")[0]].to_dict(full=False)}))
+                             else self._conv_event(self.store.conversations[cid.partition("/")[0]])))
             self._kick(kind, cid)
 
     def unregister_runtime(self, name: str, rt: AgentRuntime | None = None) -> None:
@@ -5714,7 +5760,8 @@ class Network:
             self._goal_track(seat, res.tool_calls, ctx.reply_to)
             if self._goal_continue(seat) == "limit":  # 续到上限还没完成：停下，告诉所有者
                 self._append(conv, Message(id=new_id("msg"), role="event", agent_id=agent.id,
-                                           text=format_goal_limit(agent.name, seat.goal), audience=owner_only))
+                                           text=format_goal_limit(agent.name, seat.goal), audience=owner_only,
+                                           reply_to=list(ctx.reply_to)))
             files = list(ctx.sent)  # send_file 发出的文件：附在这一轮的回复上（发了文件就不算“没话说”）
             if scheduled_only and res.final_text.strip().rstrip("。.") == NOTHING_NEW and not files:
                 return  # 定时到点、没有新情况：不打扰主人
@@ -5802,7 +5849,7 @@ class Network:
             conv.updated_at = time.time()
             self.store.save()
         self.bus.emit("message.added", conversation_id=conv.id, message=_msg(msg))
-        self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+        self.bus.emit("conversation.updated", **self._conv_event(conv))
     # ================= 一轮：委托任务 =================
     def _task_round(self, task: Task) -> None:
         agent = self.store.agents.get(task.delegatee_id or "")
@@ -6277,7 +6324,8 @@ class Network:
         if any(m.role == "system" and m.text == text for m in conv.messages[-3:]):
             return
         self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id, text=text,
-                                   audience=[agent.owner_id] if agent.owner_id else []))
+                                   audience=[agent.owner_id] if agent.owner_id else [],
+                                   reply_to=self._seat_waiting(conv, agent.id)))
 
     def _sandbox_wake(self) -> None:
         """一轮结束、有位置腾出来了：排队的委托与席位重新调度（满了的会再回到等待）。"""
@@ -6498,6 +6546,7 @@ class Network:
             return
         self.bus.emit("gateway.budget", agent_id=agent.id, context_id=cid, reply_to=reply_to)
         self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id, audience=[agent.owner_id] if agent.owner_id else [],
+                                   reply_to=list(reply_to),
                                    text=f"{agent.name} 这一轮发往外部网站的请求超过了出网预算，这一轮的公网读已停（防止把内容成批带出去）。"
                                         "下一轮重新计算；常用的站点可以请部署方加进白名单。"))
 
@@ -6981,10 +7030,12 @@ class Network:
         g = self.store.projects.get(h.project_id)
         d = h.to_dict()
         d.pop("extra", None)
-        return {**d, "agent_name": self._name(h.agent_id), "project_name": g.name if g else "",
+        t = self.store.tasks.get(h.context_id) if h.context_kind == "task" else None
+        reply_to = list(t.reply_to) if t is not None else list(h.extra.get("reply_to") or [])
+        return {**d, "reply_to": reply_to, "agent_name": self._name(h.agent_id), "project_name": g.name if g else "",
                 "source_names": [self._venue_name(v, for_owner=True) for v in h.sources],
                 "audience_emails": [self._email(u) for u in h.audience],
-                "conversation_id": h.context_id.partition("/")[0] if h.context_kind == "seat" else None,
+                "conversation_id": h.context_id.partition("/")[0] if h.context_kind == "seat" else (t.conversation_id if t else None),
                 "file_names": [a.get("name", "") for a in h.extra.get("attachments", [])]}
 
     def pending_held(self, actor: str | None) -> list[Held]:
@@ -7565,7 +7616,7 @@ class Network:
         self._append(conv, Message(id=new_id("msg"), role="event", agent_id=q.agent_id,
                                    text=f"{self._name(q.agent_id)} 有问题要问 {self._email(q.target_user_id)}{why}："
                                         f"{_short(q.items[0]['question'], 200)}",
-                                   audience=[q.target_user_id]))
+                                   audience=[q.target_user_id], reply_to=list(q.reply_to)))
 
     def _task_dict(self, t: Task, full: bool = False, reply: bool = False) -> dict[str, Any]:
         """调用方持有锁（或只读）。委托的摘要 / 全文，加上两端 Agent 的名字（delegator_name / delegatee_name）。
@@ -7584,9 +7635,9 @@ class Network:
             return d
 
         def ok(x: dict[str, Any]) -> bool:
-            cid = x.get("conversation_id")
+            cid = x.get("conversation_id") or (x.get("conversation") or {}).get("id") or x.get("home_id")
             if not cid:
-                tid = x.get("task_id") or (x.get("context_id") if x.get("context") == "task" else None)
+                tid = x.get("task_id") or (x.get("context_id") if "task" in (x.get("context"), x.get("context_kind")) else None)
                 if tid and (t := self.store.tasks.get(str(tid))) is not None:
                     cid = t.conversation_id
                 elif "/" in str(x.get("context_id") or ""):
@@ -7597,7 +7648,7 @@ class Network:
         out = d
         if "reply_to" in d and not ok(d):
             out = {k: v for k, v in d.items() if k != "reply_to"}
-        for key in ("task", "approval", "question"):
+        for key in ("task", "approval", "question", "held", "proposal", "draft"):
             x = out.get(key)
             if isinstance(x, dict) and "reply_to" in x and not ok(x):
                 out = dict(out) if out is d else out
@@ -7649,7 +7700,7 @@ class Network:
             tail = ("回答：" + _answer_text(q) + (f"（{self._name(by)} 答）" if by and by not in self.store.users else "")
                     if status == "answered" else f"没有得到回答：{q.note}")
             self._append(conv, Message(id=new_id("msg"), role="event", agent_id=q.agent_id,
-                                       text=f"{head} · {tail}", audience=people))
+                                       text=f"{head} · {tail}", audience=people, reply_to=list(q.reply_to)))
 
     def _escalate_question(self, q: Question, reason: str, note: str = "") -> None:
         """委托方决定不了（或没回答、跑不起来）：转给委托链起点那个席位该问的人。"""
@@ -8102,6 +8153,7 @@ class Network:
             if any(p.status == "pending" and p.name.lower() == name.lower() for p in self.store.proposals.values()):
                 return f"已经有一个待审核的「{name}」提议", True
             p = Proposal(id=new_id("prop"), proposer_id=ctx.agent_id, context_kind=ctx.kind, context_id=ctx.id,
+                         reply_to=self._ctx_reply_to(ctx),
                          conversation_id=ctx.conversation_id, project_id=g.id, name=name, description=description,
                          capabilities=_clean_caps(_as_list(args.get("capabilities"))), authority=_dedup(authority),
                          max_authority=list(ctx.authority), reason=reason,
@@ -8147,6 +8199,7 @@ class Network:
                    for p in self.store.proposals.values()):
                 return f"已经有一个待主持人处理的「{m.title}」提议", True
             p = Proposal(id=new_id("prop"), proposer_id=ctx.agent_id, context_kind=ctx.kind, context_id=ctx.id,
+                         reply_to=self._ctx_reply_to(ctx),
                          conversation_id=ctx.conversation_id, project_id=g.id, name=m.name, description=m.description,
                          capabilities=[], authority=[], max_authority=[], reason=reason, owner_id=g.owner_id,
                          kind="plugin",
@@ -8360,7 +8413,8 @@ class Network:
         """调用方不持有锁。任务状态变化写进对话（公开的进展），推送给看板。"""
         conv = self.store.conversations.get(r.conversation_id)
         if conv is not None and text:
-            self._append(conv, Message(id=new_id("msg"), role="event", agent_id=r.agent_id, text=text))
+            self._append(conv, Message(id=new_id("msg"), role="event", agent_id=r.agent_id, text=text,
+                                       reply_to=[r.message_id] if r.message_id else []))
         self.bus.emit("request.updated", conversation_id=r.conversation_id, request=r.to_dict())
 
     def _who(self, user_id: str | None) -> str:
@@ -9851,7 +9905,8 @@ class Network:
             else set()
         driver = self._platform_driver(spec) if mode != "pull" and call.error is None and items else None
         if driver is not None and not remote.files_supported(driver, mode):
-            self.bus.emit("remote.files_fallback", agent_id=agent.id, platform=spec.id, mode=mode)
+            self.bus.emit("remote.files_fallback", agent_id=agent.id, platform=spec.id, mode=mode,
+                          context_id=ctx.id, reply_to=self._ctx_reply_to(ctx))
             driver = None
         for a in items if driver is not None else []:
             if a["sha"] in before:
@@ -9869,7 +9924,8 @@ class Network:
                     entry["file_id"] = self._upload_to_platform(ctx, agent, spec, driver, call.headers, f, a,
                                                                 session_id=session_id)
                 except remote.PlatformError as e:  # 传不上去的这一个照旧让平台来取
-                    self.bus.emit("remote.upload_failed", agent_id=agent.id, platform=spec.id, error=type(e).__name__)
+                    self.bus.emit("remote.upload_failed", agent_id=agent.id, platform=spec.id, error=type(e).__name__,
+                                  context_id=ctx.id, reply_to=self._ctx_reply_to(ctx))
                     continue
                 handed[a["sha"]] = f"平台文件 {entry['file_id']}"
             call.files.append(entry)

@@ -596,6 +596,7 @@ class Proposal:
     status: str = "pending"              # pending | approved | rejected
     agent_id: str | None = None
     note: str = ""                       # 人的审核意见
+    reply_to: list[str] = field(default_factory=list)  # 提议出自的那一轮在回答哪些人的消息（Message.reply_to）
     created_at: float = field(default_factory=time.time)
     decided_at: float | None = None
     kind: str = "agent"                  # agent | plugin
@@ -731,6 +732,7 @@ class Draft:
     home_id: str                         # 起草所在的助理对话对话
     status: str = "pending"              # pending | sent | discarded
     message_id: str | None = None        # 发出后群聊里的那条消息
+    reply_to: list[str] = field(default_factory=list)  # 起草的那一轮在回答哪些人的消息（助理对话里的）
     created_at: float = field(default_factory=time.time)
     decided_at: float | None = None
 

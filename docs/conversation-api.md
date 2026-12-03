@@ -136,8 +136,12 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 - 这一轮交给这个 Agent 的用户消息（@ 它的、或没 @ 时交给默认成员的）。几条排着一起答时都列上。
 - 委托出去、交回后汇总的那一轮，沿用发起委托那一轮的：“已交给…”和最终汇总的两条回答 `reply_to` 相同。
 - 失败后续接、重写、长期目标续跑的那一轮没有新消息，沿用上一轮的。
-- `role: system` 的失败通知、等审批的说明（“想用你的…，等你同意”）、`role: event` 的“回复要先给所有者确认”也带，所有者确认后发出的回答同样带。
-- 用户自己的消息、成员变动等是 `[]`。
+- `role: system` 的通知也带：失败说明、网络内部错误、等审批的说明（“想用你的…，等你同意”）、提醒去授权连接器、出网预算用完；
+  排队说明（端侧不在线、云侧满了）是排着等它回答的那些消息。
+- `role: event` 也带：“回复要先给所有者确认”、“有问题要问…”“问：… · 回答：…”、长期目标续到上限、助理起草了消息；
+  用户任务的状态记录（接下、交付、验收……）是交代这个任务的那条消息。所有者确认后发出的回答同样带。
+- 用户自己的消息、成员变动、插件的接力说明是 `[]`。
+- 判断一个问题做完了：`conversation.updated` 回到 `idle` 的那条，`reply_to` 里有它（一轮可能同时回答几条，`reply_to` 可能有几个 id）。
 
 按问题取回答：`role == "agent"` 且 `reply_to` 里有那条用户消息的 id。
 过程也一样：`run.progress`、`message.delta`、`task.*`（`task.reply_to`）、`question.updated`（`question.reply_to`）这些出自某一轮、某个委托的事件都带同样的 `reply_to`（2.7），
@@ -217,8 +221,8 @@ data: {"seq": null, "type": "message.delta", "ts": 1795677858.40, "data": {...}}
 | `type` | `data` 字段 | 什么时候 | 谁收得到 |
 |---|---|---|---|
 | `message.added` | `conversation_id`、`message`（消息对象，已裁剪） | 会话里多了一条消息；`message.role == "agent"` 是回答 | 看得到这个会话、也看得到这条消息的人 |
-| `conversation.updated` | `conversation`（会话对象，**推送那一刻**的样子） | 状态、标题、默认成员、归档变了 | 看得到这个会话的人 |
-| `conversation.deleted` | `conversation_id` | 会话被删了 | 所有用户（只带 id） |
+| `conversation.updated` | `conversation`（会话对象，**推送那一刻**的样子）、`reply_to`（这个会话现在在处理的用户消息；回到 `idle` 那条是刚做完的那些） | 状态、标题、默认成员、归档变了 | 看得到这个会话的人 |
+| `conversation.deleted` | `conversation_id`、`reply_to`（`[]`） | 会话被删了 | 所有用户（只带 id） |
 | `run.progress` | `context`（`seat` / `task`）、`context_id`、`agent_id`、`conversation_id`、`reply_to`、`step` | Agent 跑了一步；`context: seat` 时 `context_id` 是 `<conv_id>/<agent_id>` | 看得到过程的人（2.5） |
 | `question.updated` | `question`（提问对象，带 `reply_to`） | 有问题等这个人回答，或问题已回答、作废 | 问题交给的人、提问 Agent 的所有者 |
 | `task.created` / `task.updated` | `task`（委托摘要：带 `delegator_name` / `delegatee_name`、`reply_to`） | 会话里发起的委托建了（`created`）、之后每次变化（`updated`：状态、交付、验收、退回、失败、续接、端侧上线后接着跑） | 看得到这个会话的人 |

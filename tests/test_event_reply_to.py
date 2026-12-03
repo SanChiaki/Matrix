@@ -146,3 +146,69 @@ def test_delete_removes_the_conversation_directories(tmp_path: Path):
     net.delete_conversation(s.id, actor=alice)
     assert not work.exists() and not state.exists() and task_dir.exists()
     assert (net.store.root / "conversations").exists()                         # 别的对话的目录还在
+
+
+def test_conversation_events_say_what_they_are_working_on(tmp_path: Path):
+    """conversation.updated 带 reply_to：这个会话现在在处理哪些用户消息；回到 idle 时是刚做完的那些。
+    conversation.deleted 带空的 reply_to（只有归档、空闲的会话能删）。"""
+    net = Network(ScriptedRuntime(lambda call: "好"), tmp_path, seed=False)
+    alice, = users(net, "alice@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    net.direct_chat(a.id, actor=alice)
+    s = net.direct_chat(a.id, actor=alice, new=True)
+    seq = net.bus.last_seq
+    m = net.send_message(s.id, "打车费怎么报", background=False, actor=alice)
+    ups = [e.data for e in net.bus.since(seq) if e.type == "conversation.updated"]
+    busy = [u for u in ups if u["conversation"]["status"] != "idle"]
+    assert busy and all(u["reply_to"] == [m.id] for u in busy)
+    done = [u for u in ups if u["conversation"]["status"] == "idle"][-1]
+    assert done["reply_to"] == [m.id]                                           # 回到 idle：刚做完的
+    assert net.event_view("conversation.updated", done, alice)["reply_to"] == [m.id]
+    seq = net.bus.last_seq
+    net.update_session(s.id, title="打车费", actor=alice)                        # 空闲时改名：没有在处理的
+    assert next(e.data for e in net.bus.since(seq) if e.type == "conversation.updated")["reply_to"] == []
+    net.update_session(s.id, archived=True, actor=alice)
+    seq = net.bus.last_seq
+    net.delete_conversation(s.id, actor=alice)
+    assert next(e.data for e in net.bus.since(seq) if e.type == "conversation.deleted")["reply_to"] == []
+
+
+def test_held_proposal_and_draft_carry_reply_to(tmp_path: Path):
+    """出自某一轮的确认卡（held.updated）、提议（proposal.updated）、助理草稿（draft.updated 与那条事件消息）都带这一轮的 reply_to。"""
+    from tests.test_flow import leaky, setup
+    net, alice, bob, a, q, g, chat = setup(tmp_path, leaky)
+    seq = net.bus.last_seq
+    asked = net.send_message(chat.id, "@A 能便宜吗", actor=bob, background=False)
+    held = [e.data["held"] for e in net.bus.since(seq) if e.type == "held.updated"]
+    assert held and held[-1]["reply_to"] == [asked.id]
+    assert net.event_view("held.updated", {"user_id": alice, "held": held[-1]}, alice)["held"]["reply_to"] == [asked.id]
+
+    def proposing(call: ScriptCall) -> str:
+        if "propose_agent" in " ".join(call.tool_names) and call.turn == 1:
+            call.tool("propose_agent", name="税务顾问", description="查进项税", reason="需要查税")
+        return "好"
+    net2 = Network(ScriptedRuntime(proposing), tmp_path / "n2", seed=False)
+    maya, = users(net2, "maya@x.io")
+    b = net2.create_agent("B", "b", [], ["delegate"], actor=maya)
+    g2 = net2.create_project("P", "", [b.id], actor=maya)
+    chat2 = net2.project_chat(g2.id, actor=maya)
+    seq = net2.bus.last_seq
+    m2 = net2.send_message(chat2.id, "@B 报销要交税吗", actor=maya, background=False)
+    props = [e.data["proposal"] for e in net2.bus.since(seq) if e.type == "proposal.updated"]
+    assert props and props[0]["reply_to"] == [m2.id]
+
+    def drafting(call: ScriptCall) -> str:
+        if "draft_message" in " ".join(call.tool_names) and call.turn == 1:
+            call.tool("draft_message", project="P3", text="大家看看报销规则")
+        return "好"
+    net3 = Network(ScriptedRuntime(drafting), tmp_path / "n3", seed=False)
+    zoe, = users(net3, "zoe@x.io")
+    net3.ensure_assistant(zoe)
+    net3.create_project("P3", "", [], actor=zoe)
+    home = net3.home_of(zoe)
+    seq = net3.bus.last_seq
+    m3 = net3.send_message(home.id, "帮我在 P3 里问一下报销规则", actor=zoe, background=False)
+    drafts = [e.data["draft"] for e in net3.bus.since(seq) if e.type == "draft.updated"]
+    assert drafts and drafts[0]["reply_to"] == [m3.id]
+    ev = next(x for x in home.messages if x.role == "event" and x.draft_id)
+    assert ev.reply_to == [m3.id]
