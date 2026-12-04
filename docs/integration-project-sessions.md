@@ -5,7 +5,7 @@
 1. **建项目**：创建项目并指定对话的默认 Agent；更换默认 Agent；编辑项目里的 Agent。
 2. **项目会话**：用户在项目里开会话、发消息、收 Agent 的回答。
 
-每个接口的请求参数、返回字段、错误码见 [api-for-business-systems.md](api-for-business-systems.md) 第三节（按接口逐个列出）；这里只写这两个场景要用的，示例里的返回只摘了关键字段。
+每个接口的请求参数、返回字段、错误码见 [api-for-business-systems.md](api-for-business-systems.md) 第四节（按接口逐个列出，对象字段在第三节）；这里只写这两个场景要用的，示例里的返回只摘了关键字段。
 
 向项目资料添加链接用 `POST /api/projects/{project_id}/refs`，请求体 `{name, location, note?}`；保留调用鉴权，不检查项目权限，项目外、邀请尚未接受或已退出的用户也能添加。成功只返回新增引用 `{ref: {id, name, location, note, connector_id, tab}}`，不返回项目详情。项目不存在返回 404，未登录返回 401；字段限制见接口清单的“添加资料链接”。
 
@@ -161,10 +161,11 @@ data: {"seq": 132, "type": "message.added", "ts": 1795677856.27,
 - 对得上问题的回答：`message.role == "agent"` 且 `message.reply_to` 里有发消息返回的 `id`（委托回来的汇总也带着）。
 - 会话里 Agent 的每一步（`run.progress`：工具名与输入摘要、中途的话）也在流里，可以拿来显示“正在做什么”。
 - `message.added` 且 `message.role == "agent"`：Agent 的回答（一轮结束时整条到）。会逐字输出的 Agent 另外推 `message.delta`（`seq` 为 `null`，做打字机效果用，见 [conversation-api.md](conversation-api.md) 4.9）。
-- `conversation.updated`：`conversation.status` 是 `thinking`（在回答）/ `waiting`（还有没做完的工作，如委托还没回来）/ `idle`（这一轮结束）。
+- `conversation.updated`：`conversation.status` 是 `thinking`（在回答）/ `waiting`（还有没做完的工作，如委托还没回来）/ `idle`（这一轮结束）；
+  `reply_to` 是此刻在处理的用户消息的快照，发的那条从里面出来就是它做完了。
 - 断了重连时带 `since=<最后收到的那条正式事件的 seq>`：`message.delta` 的 `seq` 是 `null`、不能补发，不要拿它当续接点；
   也可以先 `GET /api/conversations/{conv_id}`（返回里有 `seq`），再用它的 `seq` 接着收。
-- 不想维持长连接：发完消息后每隔一两秒 `GET /api/conversations/{conv_id}`，直到 `status` 回到 `idle`，取新增的消息。
+- 不想维持长连接：发完消息后每隔一两秒 `GET /api/conversations/{conv_id}`，直到 `working_on` 里没有发的那条（或 `status` 回到 `idle`），取新增的消息。
 
 ### 4. 发消息（替用户）
 

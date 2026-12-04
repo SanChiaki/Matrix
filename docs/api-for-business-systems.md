@@ -6,7 +6,10 @@
 看板、用户任务与委托（任务全览：人交给 Agent 的任务、委托树、各 Agent 的进展与工具调用）在 [task-tracking-api.md](task-tracking-api.md)。
 
 Matrix 没有单独的“开放接口”：业务系统调的就是网页自己用的 `/api/*`，**每次请求等同某个用户本人**，
-通常按这个用户的权限执行（不变量 13）；添加项目资料链接是例外：只要求调用鉴权通过，不检查项目权限，见第三节的 `POST /api/projects/{project_id}/refs`。没有应用、令牌、系统账号这些概念。
+通常按这个用户的权限执行（不变量 13）；添加项目资料链接是例外：只要求调用鉴权通过，不检查项目权限，见第四节“项目”的 `POST /api/projects/{project_id}/refs`。没有应用、令牌、系统账号这些概念。
+
+**本文结构**：一、鉴权 → 二、通用约定（每次请求要带的请求头、出错） → 三、对象（用户、Agent、设备、项目、会话、消息、附件、提问、委托摘要）
+→ 四、接口（用户、Agent、设备、项目、参与者、项目会话与私聊、消息与附件、事件流与事件参考） → 五、要知道的限制。
 
 ## 一、鉴权
 
@@ -62,6 +65,19 @@ curl https://matrix.corp.example/api/me \
 - 写操作不是幂等的（没有幂等键）：超时后重试前先查一下（比如发消息前看对话里是不是已经有了）。
 - 没有分页：列表一次返回全部。
 
+### 每次请求
+
+**每个接口都要带的请求头**（下面各节不再重复）：
+
+| 请求头 | 必填 | 说明 |
+|---|---|---|
+| `X-Matrix-Key` | 是 | 业务系统的密钥 |
+| `X-Matrix-User` | 是 | 替谁调：他在公司里唯一、不会变的 user_id |
+| `X-Matrix-User-Email` | 建议每次都带 | 他的邮箱；没账号时靠它建 |
+| `Content-Type: application/json` | 有请求体时 | 上传附件例外，见那一节 |
+
+表里的“必填”一栏：**是** = 必须给；**否** = 可以不给，括号里是不给时的取值。类型后面的 `?` 表示可以是 `null`。
+
 ### 出错
 
 出错时返回 `{"detail": "<给人看的中文说明>"}`（422 时 `detail` 是字段错误的数组）。
@@ -75,41 +91,16 @@ curl https://matrix.corp.example/api/me \
 | 429 | 设备配对相关的数量限制（没用过的配对令牌太多、配对码输错太多） | 稍后再试 |
 | 422 | 请求体字段不对（缺字段、超长） | 改请求 |
 
-## 三、接口清单（稳定子集）
-
-下面这些是业务系统接入时用得到、我们会尽量保持不变的接口。**不在这里的 `/api/*`（插件、模板、发布、连接器、IM、管理后台等）是给
-Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要用时先和 Matrix 的维护者确认。
-
-| 分组 | 接口 |
-|---|---|
-| [用户](#1-用户) | `GET /api/me`、`GET /api/network` |
-| [Agent](#2-agent) | `POST /api/agents`、`PATCH /api/agents/{agent_id}`、`DELETE /api/agents/{agent_id}`、`GET /api/models`、`GET /api/public-agents` |
-| [项目](#3-项目) | `POST /api/projects`、`GET /api/projects/{project_id}`、`PATCH /api/projects/{project_id}`、`DELETE /api/projects/{project_id}`、`POST /api/projects/{project_id}/members`、`DELETE /api/projects/{project_id}/members/{agent_id}`、`POST /api/projects/{project_id}/refs` |
-| [参与者](#4-参与者邀请与接受) | `POST /api/projects/{project_id}/invitations`、`POST /api/projects/{project_id}/invitation`、`POST /api/projects/{project_id}/leave`、`DELETE /api/projects/{project_id}/participants/{user_id}` |
-| [项目会话与私聊](#5-项目会话与私聊) | `POST /api/projects/{project_id}/sessions`、`GET /api/projects/{project_id}/sessions`、`PATCH /api/sessions/{conv_id}`、`DELETE /api/conversations/{conv_id}`、`POST /api/conversations` |
-| [消息](#6-消息与附件) | `POST /api/conversations/{conv_id}/messages`、`GET /api/conversations/{conv_id}`、`POST /api/conversations/{conv_id}/attachments`、`GET /api/conversations/{conv_id}/attachments/{sha}`、`POST /api/conversations/{conv_id}/seats/{agent_id}/stop`、`POST /api/questions/{question_id}` |
-| [事件流](#7-事件流sse) | `GET /api/events` |
-| [设备](#8-设备端侧连接器) | `GET /api/devices`、`POST /api/devices/enroll`、`DELETE /api/devices/{device_id}`、`GET /api/devices/pair/{code}`、`POST /api/devices/pair/{code}/approve`、`POST /api/devices/pair/{code}/deny` |
-
-**每个接口都要带的请求头**（下面各节不再重复）：
-
-| 请求头 | 必填 | 说明 |
-|---|---|---|
-| `X-Matrix-Key` | 是 | 业务系统的密钥 |
-| `X-Matrix-User` | 是 | 替谁调：他在公司里唯一、不会变的 user_id |
-| `X-Matrix-User-Email` | 建议每次都带 | 他的邮箱；没账号时靠它建 |
-| `Content-Type: application/json` | 有请求体时 | 上传附件例外，见那一节 |
-
 **每个接口都可能返回的错误**（下面各节只列它自己特有的）：401（没认出是谁，见第一节）、404（路径里的 id 不存在或这个用户看不到）、
 422（请求体字段不对）。
 
-表里的“必填”一栏：**是** = 必须给；**否** = 可以不给，括号里是不给时的取值。类型后面的 `?` 表示可以是 `null`。
-
-### 0. 返回里的对象
+## 三、对象
 
 几个对象在很多接口里出现，先集中写。只列业务系统用得到的字段；返回里还有别的字段（给 Matrix 网页用的），忽略即可。
+会话详情（`GET /api/conversations/{conv_id}` 在会话对象之外多出来的字段）写在第四节“消息与附件”那个接口里；
+配对时的 Agent 规格写在第四节“设备”里；事件里嵌的审批、确认卡、提议、草稿等对象写在“事件参考”里。
 
-#### 用户对象
+### 用户对象
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -117,7 +108,7 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | `email` | string | Matrix 里记的邮箱（小写） |
 | `assistant_id` | string? | 他的助理（一个 Agent）的 id |
 
-#### Agent 对象
+### Agent 对象
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -129,7 +120,7 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | `effective_authority` | string[] | 实际生效的权限（它运行的地方做不到的会被去掉） |
 | `chat_enabled` | boolean | 能不能和它私聊 |
 | `model_preset` | string? | 选的预置模型 id；`null` = 默认模型 |
-| `device_runtime` | string? | 绑定的设备 id（`dev-…`，见[第 8 节](#8-设备端侧连接器)）；`null` = 在平台云侧运行 |
+| `device_runtime` | string? | 绑定的设备 id（`dev-…`，见第四节的[设备](#3-设备端侧连接器)）；`null` = 在平台云侧运行 |
 | `harness` | string? | 在设备上用哪个 harness（驱动）；`null` = 设备的默认，云侧的 Agent 总是 `null` |
 | `timeout_s` | integer? | 每轮运行超时（秒）；`null` = 不限制 |
 | `max_delegations` | integer? | 每次被 @ 最多委托几次；`null` = 不限制 |
@@ -140,7 +131,20 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | `status` | string | `idle` 空闲 / `busy` 正在运行 |
 | `created_at` | number | 创建时间 |
 
-#### 项目对象
+### 设备对象
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | string | 设备 id（`dev-…`），绑 Agent 时填进 `device_runtime` |
+| `name` | string | 设备名 |
+| `hostname` | string | 连接器报告的主机名，只用于展示 |
+| `harnesses` | string[] | 最近一次报告的 harness，第一个是默认；设备离线时仍按它选 |
+| `online` | boolean | 现在连着没有 |
+| `revoked` | boolean | 吊销了没有 |
+| `last_seen_at` | number? | 最近一次连上的时间；没连过为 `null` |
+| `created_at` | number | 创建时间 |
+
+### 项目对象
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -164,7 +168,7 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | `participant_emails` | object | `{用户 id: 邮箱}`，主持人和所有参与者 |
 | `invited_emails` | object | `{用户 id: 邮箱}`，还没接受的；不是主持人时为 `{}` |
 
-#### 会话对象（摘要）
+### 会话对象（摘要）
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -183,12 +187,12 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | `last_message` | string | 最后一条消息的前 120 个字符 |
 | `created_at` / `updated_at` | number | 创建、最近变动的时间 |
 
-#### 消息对象
+### 消息对象
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | string | 消息 id（`msg-…`） |
-| `role` | string | `user` 人发的；`agent` Agent 的回答；`system` 某个 Agent 这一轮的通知（失败、被打断）；`event` 事件（成员变动等） |
+| `role` | string | `user` 人发的；`agent` Agent 的回答；`system` 某个 Agent 这一轮的通知（失败、被打断、等审批、排队、出网预算等）；`event` 事件（成员变动、委托与用户任务的记录、提问与回答、等所有者确认等）。出自某一轮的 `system` / `event` 也带 `reply_to` |
 | `text` | string | 正文（Markdown） |
 | `agent_id` | string? | `agent` / `system`：哪个 Agent |
 | `user_id` | string? | `user`：哪个用户发的 |
@@ -201,7 +205,7 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | `reply_to` | string[] | `agent` / `system`：这一轮在回答哪些人的消息（用户消息 id）。委托交回后汇总的那条、续接的那一轮沿用原来的；按问题取回答就找 `reply_to` 里有那条消息 id 的 `role: agent` 消息 |
 | `ts` | number | 时间 |
 
-#### 附件说明
+### 附件说明
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -210,7 +214,7 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | `size` | integer | 字节数 |
 | `mime` | string | 类型 |
 
-#### 提问对象
+### 提问对象
 
 Agent 运行中向人提的一批问题（它停下来等回答）。
 
@@ -227,6 +231,48 @@ Agent 运行中向人提的一批问题（它停下来等回答）。
 | `status` | string | `pending` 等回答 / `answered` / `cancelled` |
 | `answers` | object[] | 已有的回答：`{id, selected: [选项的 label], custom?}` |
 | `created_at` | number | 提问时间 |
+
+### 委托摘要
+
+`task.created` / `task.updated` 事件里的 `task`，以及看板、用户任务卡片里列出的委托。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | string | 委托 id（`task-…`） |
+| `conversation_id` | string | 委托链起点的对话 |
+| `project_id` | string | 所在项目 |
+| `delegator_id` / `delegatee_id` | string | 委托方 / 执行方 Agent |
+| `delegator_name` / `delegatee_name` | string? | 委托方 / 执行方 Agent 的名字（Agent 已删除时是 id） |
+| `reply_to` | string[] | 只在 `task.*` 事件和委托详情里：委托链起点上那一轮在回答哪些用户消息；看不到那个对话的人没有这个字段 |
+| `parent_task_id` | string? | 上一级委托；`null` = 直接从对话里发起 |
+| `depth` | integer | 第几层委托 |
+| `delegation` | object | `{mission, expected_outcome, authority, constraints, share}`：交代了什么 |
+| `status` | string | `running` 进行中 / `waiting` 等端侧上线 / `in_review` 已交付待验收 / `completed` 已接受 / `failed` 失败 |
+| `summary` | string? | 交付的摘要 |
+| `error` | string? | 失败原因 |
+| `granted_authority` / `denied_authority` | string[] | 实际给了 / 没给的权限 |
+| `revisions` | integer | 被退回修改的次数 |
+| `retries` | integer | 失败后被续接的次数 |
+| `owners` | string[] | 委托两端 Agent 的所有者（看得到委托的还有所在对话里的人） |
+| `created_at` / `delivered_at` / `finished_at` | number? | 时间 |
+
+摘要里还有一些给网页用的字段（会话 id、推送指纹等），忽略即可。交付全文、证据看 `GET /api/tasks/{task_id}`（同样跟着委托所在的对话走）。
+
+## 四、接口（稳定子集）
+
+下面这些是业务系统接入时用得到、我们会尽量保持不变的接口。**不在这里的 `/api/*`（插件、模板、发布、连接器、IM、管理后台等）是给
+Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要用时先和 Matrix 的维护者确认。
+
+| 分组 | 接口 |
+|---|---|
+| [用户](#1-用户) | `GET /api/me`、`GET /api/network` |
+| [Agent](#2-agent) | `POST /api/agents`、`PATCH /api/agents/{agent_id}`、`DELETE /api/agents/{agent_id}`、`GET /api/models`、`GET /api/public-agents` |
+| [设备](#3-设备端侧连接器) | `GET /api/devices`、`POST /api/devices/enroll`、`DELETE /api/devices/{device_id}`、`GET /api/devices/pair/{code}`、`POST /api/devices/pair/{code}/approve`、`POST /api/devices/pair/{code}/deny` |
+| [项目](#4-项目) | `POST /api/projects`、`GET /api/projects/{project_id}`、`PATCH /api/projects/{project_id}`、`DELETE /api/projects/{project_id}`、`POST /api/projects/{project_id}/members`、`DELETE /api/projects/{project_id}/members/{agent_id}`、`POST /api/projects/{project_id}/refs` |
+| [参与者](#5-参与者邀请与接受) | `POST /api/projects/{project_id}/invitations`、`POST /api/projects/{project_id}/invitation`、`POST /api/projects/{project_id}/leave`、`DELETE /api/projects/{project_id}/participants/{user_id}` |
+| [项目会话与私聊](#6-项目会话与私聊) | `POST /api/projects/{project_id}/sessions`、`GET /api/projects/{project_id}/sessions`、`PATCH /api/sessions/{conv_id}`、`DELETE /api/conversations/{conv_id}`、`POST /api/conversations` |
+| [消息](#7-消息与附件) | `POST /api/conversations/{conv_id}/messages`、`GET /api/conversations/{conv_id}`、`POST /api/conversations/{conv_id}/attachments`、`GET /api/conversations/{conv_id}/attachments/{sha}`、`POST /api/conversations/{conv_id}/seats/{agent_id}/stop`、`POST /api/questions/{question_id}` |
+| [事件流](#8-事件流sse) | `GET /api/events` |
 
 ### 1. 用户
 
@@ -378,7 +424,147 @@ curl -X PATCH $MATRIX/api/agents/agent-b5b043fe $AUTH -H "Content-Type: applicat
 | `maintainers` | string[] | 维护人的邮箱 |
 | `connectors` | object[] | 它要用的连接器：`{id, name, ready}`（`ready` = 这个用户连上了没有） |
 
-### 3. 项目
+### 3. 设备（端侧连接器）
+
+设备是用户自己电脑上装的连接器 `matrix-connect`，Agent 绑到设备上以后就在那台电脑上、用那里的 harness 运行。
+设备属于签发或批准它的那个用户，别人的设备按不存在处理（404）。整体设计见 [device-runtimes.md](device-runtimes.md) 第 2 节，
+业务系统想让用户“点一下就连上、建好 Agent”时按 [device-driver-authoring.md](device-driver-authoring.md) 接。
+
+接入设备有两条路，都是让**这个用户**成为设备的所有者：
+
+| 方式 | 流程 | 什么时候用 |
+|---|---|---|
+| 一次性配对令牌（推荐） | 业务系统后端 `POST /api/devices/enroll` 签一条令牌 → 交给用户的电脑 → 电脑上运行 `matrix-connect setup <服务器> --code <code>` | 业务系统能把令牌安全地送到那台电脑上（比如它自己的桌面端） |
+| 设备码配对 | 电脑上运行 `matrix-connect setup <服务器>`，显示配对码 → 用户在 Matrix 网页（或业务系统自己的批准页，调下面的 `pair/{code}` 接口）核对后批准 | 送不了令牌，或者要用户当面确认 |
+
+两种方式都可以顺带一份 Agent 规格（`agent`），配对成功时建好这个 Agent、绑到这台设备上。
+
+**不要**让业务系统后端调 `POST /api/devices` 拿长期设备令牌再转交：那条路能跑通，但长期凭据会经过业务后端和中间通道。
+一次性令牌只能兑换一次、10 分钟就过期。
+
+#### 配对时的 Agent 规格
+
+`POST /api/devices/enroll` 和配对申请里的 `agent` 字段，配对成功时按它建 Agent，所有者是这个用户。
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | string，2–80 | 是 | 名字。已被占用时自动加所有者邮箱的前缀，再重名加序号；实际的名字看兑换结果里的 `agent_name` |
+| `description` | string，2–2000 | 是 | 设定 |
+| `capabilities` | string[]，最多 10 个 | 否（`[]`） | 同 `POST /api/agents` |
+| `authority` | string[] | 否（`[]`） | 同 `POST /api/agents` |
+| `chat_enabled` | boolean | 否（`true`） | |
+| `harness` | string?，≤40 | 否（`null`：设备的默认） | 设备上的哪个 harness，必须是服务器认得的 |
+| `timeout_s` | integer?，≥1 | 否（`null`） | |
+| `max_delegations` | integer?，≥1 | 否（`null`） | |
+
+#### `GET /api/devices`：这个用户的设备
+
+**返回** 200：设备对象的数组（含已吊销的，看 `revoked`）。
+
+```bash
+curl $MATRIX/api/devices $AUTH
+```
+
+```json
+[{"id": "dev-3c1a9e20", "name": "王工的电脑", "hostname": "wang-mbp", "harnesses": ["biz-agent", "claude"],
+  "online": true, "revoked": false, "last_seen_at": 1795677900.12, "created_at": 1795677850.01}]
+```
+
+#### `POST /api/devices/enroll`：签一次性配对令牌
+
+签令牌的这个用户就是将来设备和 Agent 的所有者。令牌 10 分钟内有效、只能兑换一次，每人同时最多 16 条没用过的；
+只存在服务器内存里，服务重启后没用过的作废，重新签一条即可。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | string，≤80 | 否（`""`：用连接器报告的） | 设备名 |
+| `agent` | object? | 否（`null`：只配对，不建 Agent） | Agent 规格，见上 |
+
+**返回** 200：`{"code": "<令牌>", "expires_in": 600}`。`code` 只在这里出现一次，不要写进日志、不要长期存。
+
+**错误**
+
+| 状态码 | `detail` | 情况 |
+|---|---|---|
+| 400 | `未知的 harness：…` | `agent.harness` 服务器不认得 |
+| 429 | `没用过的配对令牌太多，请稍后再试` | 这个用户同时有 16 条没用过的 |
+
+```bash
+curl -X POST $MATRIX/api/devices/enroll $AUTH -H "Content-Type: application/json" -d '{
+  "name": "王工的电脑",
+  "agent": {"name": "报销助手", "description": "在这台电脑上处理报销单据", "harness": "biz-agent"}}'
+```
+
+```json
+{"code": "…43 个字符…", "expires_in": 600}
+```
+
+之后把 `code` 和 Matrix 的地址交给那台电脑，由它运行 `matrix-connect setup https://matrix.corp.example --code <code>`。
+兑换成功后，设备会出现在 `GET /api/devices` 里；建了 Agent 的话，还会收到 `agent.updated` 事件，设备连上时收到 `device.connected`。
+
+#### `DELETE /api/devices/{device_id}`：吊销设备
+
+令牌立即失效，在线的连接随之断开。绑在它上面的 Agent 不会被删，只是没有地方运行，可以用 `PATCH /api/agents/{agent_id}` 改回平台云侧或换一台设备。
+
+**返回** 200：`{"ok": true}`。
+
+**错误**：400 `设备不存在`（不存在或不是这个用户的）。
+
+#### `GET /api/devices/pair/{code}`：查看设备码配对申请
+
+业务系统想用自己的页面替用户批准时用。`code` 是电脑上显示的 8 位配对码（`ABCD-EFGH`，大小写、连字符都可以不管）。
+
+**返回** 200：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `user_code` | string | 配对码（`ABCD-EFGH`） |
+| `name` | string | 连接器报告的设备名 |
+| `hostname` | string | 主机名 |
+| `harnesses` | string[] | 这台电脑上检测到的 harness |
+| `agent` | object? | 申请里附带的 Agent 规格（只有 `name`、`description`、`harness`、`authority`）；没有为 `null` |
+| `created_at`、`expires_at` | number | 申请时间、过期时间（申请 10 分钟有效） |
+
+**错误**：404 `配对码不存在或已过期`；429 `输错次数太多，请稍后再试`（每个用户 10 分钟内最多输错 10 次，之后正确的码也不受理）。
+
+#### `POST /api/devices/pair/{code}/approve`：批准
+
+批准的这个用户就是设备的所有者。申请里附带了 Agent 规格的话，同时建好这个 Agent、绑到这台设备上；建不成时设备不会建、申请留在等待中。
+
+**请求体**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | string，≤80 | 否（`""`：用连接器报告的） | 设备名 |
+
+**返回** 200：设备对象（`online` 为 `false`，连接器拿到令牌后才会连上），另加 `agent_id`、`agent_name`（建了 Agent 时，否则为 `null`）。
+
+**错误**：同 `GET /api/devices/pair/{code}`；409（建 Agent 失败，`detail` 说明原因）。
+
+#### `POST /api/devices/pair/{code}/deny`：拒绝
+
+**返回** 200：`{"ok": true}`。连接器下一次轮询时得到 `denied`，什么都不建。
+
+**错误**：同 `GET /api/devices/pair/{code}`。
+
+#### 连接器自己调的接口（业务系统一般用不到）
+
+这些接口不需要登录（电脑上还没有任何凭据），由 `matrix-connect` 调用，列在这里方便排查问题。
+如果业务系统自己的桌面端程序不想经过命令行，可以直接调 `POST /api/devices/enroll/redeem`，再按 `matrix/connector/config.py` 的格式写配置、拉起 `matrix-connect run`，一般没必要。
+
+| 接口 | 作用 |
+|---|---|
+| `POST /api/devices/enroll/redeem` | 用一次性令牌换设备令牌。请求 `{"code", "name", "hostname", "harnesses", "agent"?}`（签令牌时指定了 Agent 的话以签的为准），返回 `{"status": "approved", "token", "device_id", "device_name", "email", "agent_id", "agent_name"}`。令牌不对、用过或过期时返回 404；指定的 harness 这台电脑上没有时返回 400，令牌不作废，装好后可以再兑换 |
+| `POST /api/devices/pair` | 发起设备码配对。请求 `{"name", "hostname", "harnesses", "agent"?}`，返回 `{"device_code", "user_code", "expires_in": 600, "interval": 2, "verify_path": "/#pair=<user_code>"}`。等待中的申请全站最多 64 条，超过返回 429 |
+| `POST /api/devices/pair/poll` | 拿 `device_code` 轮询，返回 `status`：`pending` / `denied` / `expired` / `approved`。`approved` 时带上 `token`、`device_id`、`device_name`、`email`、`agent_id`、`agent_name`，令牌只交付一次 |
+| `WebSocket /api/devices/connect?token=<设备令牌>` | 连接器从设备往外连到服务器的长连接，令牌不对时以 1008 关闭 |
+| `GET /connect/install.sh`、`GET /connect/install.ps1`、`GET /connect/dist/{asset}` | 连接器的安装脚本与安装包 |
+
+`POST /api/devices` 也能签设备令牌（返回设备对象加 `token`），但它签的是长期凭据，业务系统不要用，原因见本节开头。
+
+### 4. 项目
 
 建项目的人是**主持人**。项目成员是 Agent；每个人只能把**自己的** Agent（或公共 Agent）加进项目。
 
@@ -496,7 +682,7 @@ curl -X PATCH $MATRIX/api/projects/prj-2ed74cc5 $AUTH -H "Content-Type: applicat
 
 删除链接、指定连接器与设为标签仍只允许主持人；读取项目的权限保持原样。网页上的添加入口仍只给主持人显示，其余用户通过此接口添加。
 
-### 4. 参与者：邀请与接受
+### 5. 参与者：邀请与接受
 
 别的用户要用这个项目，由**主持人逐个邀请**，对方接受后成为参与者（没有“自行加入”、没有批量邀请）。
 
@@ -549,7 +735,7 @@ curl -X PATCH $MATRIX/api/projects/prj-2ed74cc5 $AUTH -H "Content-Type: applicat
 
 **错误**：409 `只有主持人能这样做`；409 `不是这个项目的参与者`（那个人不是参与者、也没有被邀请）。
 
-### 5. 项目会话与私聊
+### 6. 项目会话与私聊
 
 项目会话是**一个人**在项目里的私下对话：只有开它的人看得到，带项目上下文，能 @ 项目里的任何 Agent。一个人在一个项目里可以开很多个。
 私聊是一个人和一个 Agent 的对话（不在任何项目里）：同样只有这个人看得到；和同一个 Agent 可以开多个私聊会话，其中一个是**主会话**（见 `POST /api/conversations`）。
@@ -677,7 +863,7 @@ curl -X POST $MATRIX/api/conversations $AUTH -H "Content-Type: application/json"
 
 列出已有的私聊会话：`GET /api/network` 的 `conversations` 里筛 `kind == "dm"`，按 `agent_id` 分组，`primary` 区分主会话。
 
-### 6. 消息与附件
+### 7. 消息与附件
 
 #### `POST /api/conversations/{conv_id}/messages`：发消息
 
@@ -724,7 +910,7 @@ curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/messages $AUTH -H "Content-
  "mentions": ["agent-b5b043fe"], "attachments": [], "ts": 1795677856.27, "answers": null, "seq": 1042}
 ```
 
-收回答：用返回的 `seq` 订阅这个会话的事件，做完自动关流（第 7 节）：
+收回答：用返回的 `seq` 订阅这个会话的事件，做完自动关流（见下面的[事件流](#8-事件流sse)）：
 
 ```bash
 curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=1042&until=idle" $AUTH
@@ -754,7 +940,7 @@ curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=1042&until=idle" $A
 ```json
 {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe",
  "title": "出差的打车费怎么报？", "status": "idle", "archived": false,
- "members": ["agent-b5b043fe", "agent-25b39643"], "running": [], "questions": [],
+ "members": ["agent-b5b043fe", "agent-25b39643"], "running": [], "working_on": [], "questions": [],
  "messages": [
    {"id": "msg-0b850190", "role": "user", "text": "出差的打车费怎么报？", "user_id": "user-05730ea0",
     "agent_id": null, "mentions": ["agent-b5b043fe"], "attachments": [], "steps": [], "ts": 1795677856.27},
@@ -832,7 +1018,7 @@ Agent 运行中向人提了问题（提问对象，`status=pending`）时，它�
 
 **错误**：404（不是交给这个人的提问）；409 `这个问题已经回答过了` / `…作废了`。
 
-### 7. 事件流（SSE）
+### 8. 事件流（SSE）
 
 #### `GET /api/events`：订阅这个用户看得到的事件
 
@@ -906,9 +1092,11 @@ data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conve
 **其他**
 
 - 这条连接 15 秒没推东西时发一行注释 `: keepalive` 保活；反向代理不要缓冲这条路径（[reverse-proxy.md](reverse-proxy.md)）。
-- 回答在一轮结束时整条到（`message.added`）。委托出去时 Agent 可能先回一条（“已交给…”），委托回来再回一条：以 `idle` 为准，按 `reply_to` 对到问题。
+- 回答在一轮结束时整条到（`message.added`）。委托出去时 Agent 可能先回一条（“已交给…”），委托回来再回一条：按 `reply_to` 对到问题。
+- **一个问题什么时候做完**：`conversation.updated` 的 `reply_to` 是“此刻在处理哪些用户消息”的快照，集合一变就推；这个问题从里面出来，就是它做完了
+  （`blocked` 为真时是停在了失败上）。群聊里别人的问题还在跑时会话不会回到 `idle`，所以只关心自己这个问题时看快照，比等 `idle` 准。
 - 会逐字输出的 Agent（现在是外部平台 Agent）另外推 `message.delta`：按 `stream_id` + `offset` 拼起来显示，回复到了用它换掉（结构见事件参考）。
-- `conversation.updated` 里的会话对象是**推送那一刻**的样子（补发的旧事件也是），不是事件发生时的；判断做完用 `until=idle` 关流，或看最后一条。
+- `conversation.updated` 里的会话对象是**推送那一刻**的样子（补发的旧事件也是），不是事件发生时的；整个会话做完用 `until=idle` 关流，某个问题做完看 `reply_to` 快照。
 
 **错误**
 
@@ -971,6 +1159,12 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
   这一轮没在回答任何人（定时、插件叫来看）时是 `[]`；
   委托交回后汇总的那一轮、续接的那一轮沿用原来的；委托里是委托链起点上那一轮的。
   看得到事件、看不到它所在对话的人（比如执行方 Agent 的所有者看不到发起委托的项目会话）收到的事件里**没有** `reply_to`（不变量 18）。
+  **不带 `reply_to` 的**（和哪条用户消息都无关）：项目与参与者（`project.updated`、`project.invited`、`project.left`、`project.deleted`）、
+  插件与对外页面（`plugin.records`、`plugin.violation`、`plugin.catalog`、`plugin.submission`、`release.updated`）、
+  Agent 与设备（`agent.updated`、`agent.deleted`、`public.updated`、`device.connected`、`device.disconnected`）、
+  不属于哪一轮的外部平台事件（`remote.delete_failed`：删对话时删平台副本；`remote.refused`：不是 Matrix 发起的会话的回调）、
+  只给本人的设置类（`schedule.updated`、`skills.updated`、`connection.updated`、`im.updated`）、全站的（`models.updated`、`blueprint.updated`）。
+  `request.updated` 也不带：用户任务卡片的 `request.message_id` 就是交代它的那条用户消息，作用相同。
 
 ##### 会话与消息
 
@@ -1006,7 +1200,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 
 | 事件 | 稳定程度 | 含义 | 谁收得到 | `data` 结构 | 示例（`data`） |
 |---|---|---|---|---|---|
-| `task.created` / `task.updated` | 稳定 | 委托建了、换了状态（交付、验收、退回、失败、续接） | 看得到委托所在对话（委托链起点的对话）的人，此外委托两端 Agent 的所有者 | `task`：委托摘要（见下方“委托摘要”），含两端 Agent 的名字 `delegator_name` / `delegatee_name` 与 `reply_to` | `{"task": {"id": "task-5f2a", "conversation_id": "conv-fdfe42ba", "project_id": "prj-2ed74cc5", "delegator_id": "agent-b5b043fe", "delegator_name": "报销助手", "delegatee_id": "agent-25b39643", "delegatee_name": "审核员", "reply_to": ["msg-0b850190"], "parent_task_id": null, "depth": 1, "delegation": {"mission": "核对这张发票", "expected_outcome": "能不能报", …}, "status": "in_review", "summary": "发票有效，可以报", "error": null, "owners": ["user-64f8ac13"], "created_at": 1795678003.1, "delivered_at": 1795678009.8, …}}` |
+| `task.created` / `task.updated` | 稳定 | 委托建了、换了状态（交付、验收、退回、失败、续接） | 看得到委托所在对话（委托链起点的对话）的人，此外委托两端 Agent 的所有者 | `task`：委托摘要（见第三节“委托摘要”），含两端 Agent 的名字 `delegator_name` / `delegatee_name` 与 `reply_to` | `{"task": {"id": "task-5f2a", "conversation_id": "conv-fdfe42ba", "project_id": "prj-2ed74cc5", "delegator_id": "agent-b5b043fe", "delegator_name": "报销助手", "delegatee_id": "agent-25b39643", "delegatee_name": "审核员", "reply_to": ["msg-0b850190"], "parent_task_id": null, "depth": 1, "delegation": {"mission": "核对这张发票", "expected_outcome": "能不能报", …}, "status": "in_review", "summary": "发票有效，可以报", "error": null, "owners": ["user-64f8ac13"], "created_at": 1795678003.1, "delivered_at": 1795678009.8, …}}` |
 | `knowledge.shared` | 网页用 | 一个 Agent 把知识共享给另一个 | 随委托共享时，看得到那个委托的人；在对话里直接共享时同 `run.progress` | `task_id`（`null` = 在对话里直接共享）、`context_id`（对话里共享时：哪个席位）、`from_agent` / `to_agent`、`keys`、`denied`（没共享成的） | `{"task_id": "task-5f2a", "from_agent": "agent-b5b043fe", "to_agent": "agent-25b39643", "keys": ["差旅标准"], "denied": []}` |
 
 ##### 提问、审批与确认
@@ -1108,29 +1302,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 
 `ask_user_question` 的完整时序见 [conversation-api.md](conversation-api.md) 4.4。
 
-**委托摘要**（`task.created` / `task.updated` 的 `task`）里业务系统用得到的字段：
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `id` | string | 委托 id（`task-…`） |
-| `conversation_id` | string | 委托链起点的对话 |
-| `project_id` | string | 所在项目 |
-| `delegator_id` / `delegatee_id` | string | 委托方 / 执行方 Agent |
-| `delegator_name` / `delegatee_name` | string? | 委托方 / 执行方 Agent 的名字（Agent 已删除时是 id） |
-| `reply_to` | string[] | 只在 `task.*` 事件和委托详情里：委托链起点上那一轮在回答哪些用户消息；看不到那个对话的人没有这个字段 |
-| `parent_task_id` | string? | 上一级委托；`null` = 直接从对话里发起 |
-| `depth` | integer | 第几层委托 |
-| `delegation` | object | `{mission, expected_outcome, authority, constraints, share}`：交代了什么 |
-| `status` | string | `running` 进行中 / `waiting` 等端侧上线 / `in_review` 已交付待验收 / `completed` 已接受 / `failed` 失败 |
-| `summary` | string? | 交付的摘要 |
-| `error` | string? | 失败原因 |
-| `granted_authority` / `denied_authority` | string[] | 实际给了 / 没给的权限 |
-| `revisions` | integer | 被退回修改的次数 |
-| `retries` | integer | 失败后被续接的次数 |
-| `owners` | string[] | 委托两端 Agent 的所有者（看得到委托的还有所在对话里的人） |
-| `created_at` / `delivered_at` / `finished_at` | number? | 时间 |
-
-摘要里还有一些给网页用的字段（会话 id、推送指纹等），忽略即可。交付全文、证据看 `GET /api/tasks/{task_id}`（同样跟着委托所在的对话走）。
+**委托摘要**（`task.created` / `task.updated` 的 `task`）：字段见第三节“委托摘要”。
 
 **`task.created` 和 `task.updated`**：两者推的都是委托**推送那一刻的完整摘要**，所以内容几乎一样，区别只在什么时候推。
 
@@ -1157,160 +1329,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | `task.created` / `task.updated` | 看得到委托所在对话的人：委托树（回答消息的 `task_ids` 是树根，下面按 `parent_task_id` 挂） | “`delegator_name` → `delegatee_name`：`delegation.mission`”、`status`、交付后 `summary`；执行方正在做什么看 `context: task`、`context_id` 是这个委托的 `run.progress`，打开详情时先用 `GET /api/tasks/{task_id}` 的 `live` 补上已有的 | 委托详情的 `stoppable` / `retryable` 为真时：终止 `POST /api/tasks/{task_id}/stop`、续接 `POST /api/tasks/{task_id}/retry`（见 [task-tracking-api.md](task-tracking-api.md)） | 一直留着，状态变成 `completed` / `failed` / `rejected` |
 | `knowledge.shared` | 网页用：在委托节点或会话里标一行小字 | `from_agent` → `to_agent`、`keys`；没共享成的在 `denied` | 无 | 无 |
 
-### 8. 设备（端侧连接器）
-
-设备是用户自己电脑上装的连接器 `matrix-connect`，Agent 绑到设备上以后就在那台电脑上、用那里的 harness 运行。
-设备属于签发或批准它的那个用户，别人的设备按不存在处理（404）。整体设计见 [device-runtimes.md](device-runtimes.md) 第 2 节，
-业务系统想让用户“点一下就连上、建好 Agent”时按 [device-driver-authoring.md](device-driver-authoring.md) 接。
-
-接入设备有两条路，都是让**这个用户**成为设备的所有者：
-
-| 方式 | 流程 | 什么时候用 |
-|---|---|---|
-| 一次性配对令牌（推荐） | 业务系统后端 `POST /api/devices/enroll` 签一条令牌 → 交给用户的电脑 → 电脑上运行 `matrix-connect setup <服务器> --code <code>` | 业务系统能把令牌安全地送到那台电脑上（比如它自己的桌面端） |
-| 设备码配对 | 电脑上运行 `matrix-connect setup <服务器>`，显示配对码 → 用户在 Matrix 网页（或业务系统自己的批准页，调下面的 `pair/{code}` 接口）核对后批准 | 送不了令牌，或者要用户当面确认 |
-
-两种方式都可以顺带一份 Agent 规格（`agent`），配对成功时建好这个 Agent、绑到这台设备上。
-
-**不要**让业务系统后端调 `POST /api/devices` 拿长期设备令牌再转交：那条路能跑通，但长期凭据会经过业务后端和中间通道。
-一次性令牌只能兑换一次、10 分钟就过期。
-
-#### 设备对象
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `id` | string | 设备 id（`dev-…`），绑 Agent 时填进 `device_runtime` |
-| `name` | string | 设备名 |
-| `hostname` | string | 连接器报告的主机名，只用于展示 |
-| `harnesses` | string[] | 最近一次报告的 harness，第一个是默认；设备离线时仍按它选 |
-| `online` | boolean | 现在连着没有 |
-| `revoked` | boolean | 吊销了没有 |
-| `last_seen_at` | number? | 最近一次连上的时间；没连过为 `null` |
-| `created_at` | number | 创建时间 |
-
-#### 配对时的 Agent 规格
-
-`POST /api/devices/enroll` 和配对申请里的 `agent` 字段，配对成功时按它建 Agent，所有者是这个用户。
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `name` | string，2–80 | 是 | 名字。已被占用时自动加所有者邮箱的前缀，再重名加序号；实际的名字看兑换结果里的 `agent_name` |
-| `description` | string，2–2000 | 是 | 设定 |
-| `capabilities` | string[]，最多 10 个 | 否（`[]`） | 同 `POST /api/agents` |
-| `authority` | string[] | 否（`[]`） | 同 `POST /api/agents` |
-| `chat_enabled` | boolean | 否（`true`） | |
-| `harness` | string?，≤40 | 否（`null`：设备的默认） | 设备上的哪个 harness，必须是服务器认得的 |
-| `timeout_s` | integer?，≥1 | 否（`null`） | |
-| `max_delegations` | integer?，≥1 | 否（`null`） | |
-
-#### `GET /api/devices`：这个用户的设备
-
-**返回** 200：设备对象的数组（含已吊销的，看 `revoked`）。
-
-```bash
-curl $MATRIX/api/devices $AUTH
-```
-
-```json
-[{"id": "dev-3c1a9e20", "name": "王工的电脑", "hostname": "wang-mbp", "harnesses": ["biz-agent", "claude"],
-  "online": true, "revoked": false, "last_seen_at": 1795677900.12, "created_at": 1795677850.01}]
-```
-
-#### `POST /api/devices/enroll`：签一次性配对令牌
-
-签令牌的这个用户就是将来设备和 Agent 的所有者。令牌 10 分钟内有效、只能兑换一次，每人同时最多 16 条没用过的；
-只存在服务器内存里，服务重启后没用过的作废，重新签一条即可。
-
-**请求体**
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `name` | string，≤80 | 否（`""`：用连接器报告的） | 设备名 |
-| `agent` | object? | 否（`null`：只配对，不建 Agent） | Agent 规格，见上 |
-
-**返回** 200：`{"code": "<令牌>", "expires_in": 600}`。`code` 只在这里出现一次，不要写进日志、不要长期存。
-
-**错误**
-
-| 状态码 | `detail` | 情况 |
-|---|---|---|
-| 400 | `未知的 harness：…` | `agent.harness` 服务器不认得 |
-| 429 | `没用过的配对令牌太多，请稍后再试` | 这个用户同时有 16 条没用过的 |
-
-```bash
-curl -X POST $MATRIX/api/devices/enroll $AUTH -H "Content-Type: application/json" -d '{
-  "name": "王工的电脑",
-  "agent": {"name": "报销助手", "description": "在这台电脑上处理报销单据", "harness": "biz-agent"}}'
-```
-
-```json
-{"code": "…43 个字符…", "expires_in": 600}
-```
-
-之后把 `code` 和 Matrix 的地址交给那台电脑，由它运行 `matrix-connect setup https://matrix.corp.example --code <code>`。
-兑换成功后，设备会出现在 `GET /api/devices` 里；建了 Agent 的话，还会收到 `agent.updated` 事件，设备连上时收到 `device.connected`。
-
-#### `DELETE /api/devices/{device_id}`：吊销设备
-
-令牌立即失效，在线的连接随之断开。绑在它上面的 Agent 不会被删，只是没有地方运行，可以用 `PATCH /api/agents/{agent_id}` 改回平台云侧或换一台设备。
-
-**返回** 200：`{"ok": true}`。
-
-**错误**：400 `设备不存在`（不存在或不是这个用户的）。
-
-#### `GET /api/devices/pair/{code}`：查看设备码配对申请
-
-业务系统想用自己的页面替用户批准时用。`code` 是电脑上显示的 8 位配对码（`ABCD-EFGH`，大小写、连字符都可以不管）。
-
-**返回** 200：
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `user_code` | string | 配对码（`ABCD-EFGH`） |
-| `name` | string | 连接器报告的设备名 |
-| `hostname` | string | 主机名 |
-| `harnesses` | string[] | 这台电脑上检测到的 harness |
-| `agent` | object? | 申请里附带的 Agent 规格（只有 `name`、`description`、`harness`、`authority`）；没有为 `null` |
-| `created_at`、`expires_at` | number | 申请时间、过期时间（申请 10 分钟有效） |
-
-**错误**：404 `配对码不存在或已过期`；429 `输错次数太多，请稍后再试`（每个用户 10 分钟内最多输错 10 次，之后正确的码也不受理）。
-
-#### `POST /api/devices/pair/{code}/approve`：批准
-
-批准的这个用户就是设备的所有者。申请里附带了 Agent 规格的话，同时建好这个 Agent、绑到这台设备上；建不成时设备不会建、申请留在等待中。
-
-**请求体**
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `name` | string，≤80 | 否（`""`：用连接器报告的） | 设备名 |
-
-**返回** 200：设备对象（`online` 为 `false`，连接器拿到令牌后才会连上），另加 `agent_id`、`agent_name`（建了 Agent 时，否则为 `null`）。
-
-**错误**：同 `GET /api/devices/pair/{code}`；409（建 Agent 失败，`detail` 说明原因）。
-
-#### `POST /api/devices/pair/{code}/deny`：拒绝
-
-**返回** 200：`{"ok": true}`。连接器下一次轮询时得到 `denied`，什么都不建。
-
-**错误**：同 `GET /api/devices/pair/{code}`。
-
-#### 连接器自己调的接口（业务系统一般用不到）
-
-这些接口不需要登录（电脑上还没有任何凭据），由 `matrix-connect` 调用，列在这里方便排查问题。
-如果业务系统自己的桌面端程序不想经过命令行，可以直接调 `POST /api/devices/enroll/redeem`，再按 `matrix/connector/config.py` 的格式写配置、拉起 `matrix-connect run`，一般没必要。
-
-| 接口 | 作用 |
-|---|---|
-| `POST /api/devices/enroll/redeem` | 用一次性令牌换设备令牌。请求 `{"code", "name", "hostname", "harnesses", "agent"?}`（签令牌时指定了 Agent 的话以签的为准），返回 `{"status": "approved", "token", "device_id", "device_name", "email", "agent_id", "agent_name"}`。令牌不对、用过或过期时返回 404；指定的 harness 这台电脑上没有时返回 400，令牌不作废，装好后可以再兑换 |
-| `POST /api/devices/pair` | 发起设备码配对。请求 `{"name", "hostname", "harnesses", "agent"?}`，返回 `{"device_code", "user_code", "expires_in": 600, "interval": 2, "verify_path": "/#pair=<user_code>"}`。等待中的申请全站最多 64 条，超过返回 429 |
-| `POST /api/devices/pair/poll` | 拿 `device_code` 轮询，返回 `status`：`pending` / `denied` / `expired` / `approved`。`approved` 时带上 `token`、`device_id`、`device_name`、`email`、`agent_id`、`agent_name`，令牌只交付一次 |
-| `WebSocket /api/devices/connect?token=<设备令牌>` | 连接器从设备往外连到服务器的长连接，令牌不对时以 1008 关闭 |
-| `GET /connect/install.sh`、`GET /connect/install.ps1`、`GET /connect/dist/{asset}` | 连接器的安装脚本与安装包 |
-
-`POST /api/devices` 也能签设备令牌（返回设备对象加 `token`），但它签的是长期凭据，业务系统不要用，原因见本节开头。
-
-## 四、要知道的限制
+## 五、要知道的限制
 
 - `/api/*` 原本只给 Matrix 自己的网页用。上面的稳定子集改动时会在这份文档和合并说明里写明；别的接口不承诺。
 - 没有接口版本号、没有幂等键、没有分页、没有限速（请自行控制并发）。
