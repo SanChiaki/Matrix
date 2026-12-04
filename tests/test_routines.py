@@ -339,22 +339,99 @@ def test_upgrade_does_not_replay_old_schedules(tmp_path: Path):
     assert net2.run_schedules() == 0 and not net2.store.routine_runs
 
 
-def test_failed_scheduled_round_is_not_replayed(tmp_path: Path):
-    """定时那一轮出错：记为出错，不放回收件箱（让它继续时不会再跑一遍过时的指令）。"""
-    home = Home()
+def test_failed_scheduled_round_is_not_replayed_and_does_not_block(tmp_path: Path):
+    """只由定时唤醒的一轮出错：记为出错、算进连续失败；不放回收件箱（不重跑过时的指令），也不卡住席位——
+    下次到点照常再跑，一次临时错误不会让每分钟的定时两分钟内就被停用。人终止的不算失败。"""
+    home, fail = Home(), {"on": True}
 
     def handler(call: ScriptCall) -> str:
-        if is_home(call) and "到点了" in call.prompt:
+        if is_home(call) and "到点了" in call.prompt and fail["on"]:
             raise RuntimeError("模型挂了")
         return home(call)
 
     net, _, alice, bob, asst = assistant_net(tmp_path, handler)
-    v = net.create_schedule(alice, "提醒", "看邮件", cron="0 9 * * *")
+    v = net.create_schedule(alice, "提醒", "看邮件", cron="* * * * *")
     net.run_schedules(MONDAY_9)
     net.wait_quiet()
-    seat = net.store.conversations[v["conversation_id"]].seats[asst.id]
-    assert seat.blocked and not [it for it in seat.inbox if it.get("kind") == "schedule"]
+    conv = net.store.conversations[v["conversation_id"]]
+    seat = conv.seats[asst.id]
+    assert not seat.blocked and not [it for it in seat.inbox if it.get("kind") == "schedule"]
     assert net.schedule_runs(v["id"], actor=alice)[0]["status"] == "error"
+    assert "下次到点会照常再跑" in conv.messages[-1].text
+    s = net.store.schedules[v["id"]]
+    assert s.failures == 1 and s.enabled
+    fail["on"] = False
+    net.run_schedules(MONDAY_9 + 60)
+    net.wait_quiet()
+    assert net.schedule_runs(v["id"], actor=alice)[0]["status"] == "done" and s.failures == 0
+    # 人终止的：记 stopped，不算失败
+    run = net.store.runs_of(s.id)[-1]
+    s.failures = 2
+    net._finish_schedule_runs([{"kind": "schedule", "run_id": run.id}], "stopped", "被人终止")
+    assert run.status == "stopped" and s.failures == 2 and s.enabled
+
+
+def test_no_catch_up_for_a_due_time_before_the_start(tmp_path: Path):
+    """建定时那一分钟已经过了调度：这一分钟的到点不在“起点”之后，下一分钟不当成补跑。"""
+    net, h, alice, bob, asst = assistant_net(tmp_path)
+    now = time.time()
+    t = time.localtime(now)
+    v = net.create_schedule(alice, "提醒", "看邮件", cron=f"{t.tm_min} {t.tm_hour} * * *", conversation="main")
+    assert net.run_schedules(int(now // 60) * 60 + 61) == 0 and not net.schedule_runs(v["id"], actor=alice)
+
+
+def test_end_time_checks(tmp_path: Path):
+    """过了结束时间的定时也能改名字（没动的结束时间不再校验）；一次性的到点时间不能晚于结束时间。"""
+    net, h, alice, bob, asst = assistant_net(tmp_path)
+    v = net.create_schedule(alice, "提醒", "看邮件", cron="0 9 * * *", end_at=time.time() + 60, conversation="main")
+    s = net.store.schedules[v["id"]]
+    s.end_at = time.time() - 10
+    net.run_schedules()
+    assert net.update_schedule(s.id, {"title": "改名", "tz": "", "end_at": s.end_at}, actor=alice)["title"] == "改名"
+    with pytest.raises(NetworkError, match="结束时间之后"):
+        net.create_schedule(alice, "一次", "开会", at=time.time() + 7200, end_at=time.time() + 3600)
+
+
+def test_run_records_are_capped_indexed_and_cleaned(tmp_path: Path):
+    """每个定时只留最近 ROUTINE_RUNS_KEPT 条；按定时 id 索引；卸载插件、删项目时插件触发的记录一并删。"""
+    from matrix.engine import ROUTINE_RUNS_KEPT
+    net, h, alice, bob, asst = assistant_net(tmp_path)
+    v = net.create_schedule(alice, "提醒", "看邮件", cron="* * * * *", conversation="main")
+    with net._lock:
+        for i in range(ROUTINE_RUNS_KEPT + 10):
+            net._record_run(v["id"], alice, MONDAY_9 + i * 60, status="done")
+    runs = net.store.runs_of(v["id"])
+    assert len(runs) == ROUTINE_RUNS_KEPT and runs[0].scheduled_for == MONDAY_9 + 600
+    assert len([r for r in net.store.routine_runs.values() if r.routine_id == v["id"]]) == ROUTINE_RUNS_KEPT
+    pnet, runtime, host, sales, g = setup(tmp_path / "p")
+    pnet.upload_plugin(g.id, package(), actor=host)
+    pnet.set_plugin_trigger(g.id, "deals", "weekly", True, actor=host)
+    pnet.run_schedules(time.mktime((2026, 10, 26, 9, 0, 5, 0, 0, -1)))
+    pnet.wait_quiet()
+    assert pnet.store.runs_of(f"plugin:{g.id}:deals:weekly")
+    pnet.uninstall_plugin(g.id, "deals", actor=host)
+    assert not pnet.store.runs_of(f"plugin:{g.id}:deals:weekly") and not pnet.store.routine_runs
+
+
+def test_user_time_zone_is_the_default(tmp_path: Path):
+    """前端报上浏览器的时区：注册时的早报改到这个时区；之后不指定时区建的定时（界面、助理的工具）用它。"""
+    h = Home()
+    net, _, alice, bob, asst = assistant_net(tmp_path, h)
+    brief = next(x for x in net.store.schedules.values() if x.created_by == "signup")
+    assert brief.tz == ""
+    c = TestClient(create_app(net))
+    c.post("/api/auth/login", json={"email": "alice@x.io", "password": "password-123"})
+    assert c.put("/api/me/tz", json={"tz": "Mars/Base"}).status_code == 409
+    assert c.put("/api/me/tz", json={"tz": "Asia/Shanghai"}).status_code == 200
+    assert c.get("/api/me").json()["tz"] == "Asia/Shanghai"
+    assert brief.tz == "Asia/Shanghai" and brief.revision == 2
+    v = c.post("/api/schedules", json={"title": "x", "instruction": "y", "cron": "0 8 * * *"}).json()
+    assert v["tz"] == "Asia/Shanghai"
+    assert c.post("/api/schedules", json={"title": "x", "instruction": "y", "cron": "0 8 * * *", "tz": ""}).json()["tz"] == ""
+    home = net.home_of(alice)
+    h.plans = {"每天 8 点提醒我": [("schedule", {"title": "八点", "instruction": "提醒我", "cron": "0 8 * * *"})]}
+    net.send_message(home.id, "每天 8 点提醒我", actor=alice, background=False)
+    assert next(x for x in net.store.schedules.values() if x.title == "八点").tz == "Asia/Shanghai"
 
 
 def test_a_stale_delivered_run_does_not_block_later_fires(tmp_path: Path):

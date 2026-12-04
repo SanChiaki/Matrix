@@ -46,21 +46,26 @@
 
 ## 定时：只属于主人，到点唤醒自己的助理
 
-- `Routine`（旧名 `Schedule`，仍存在 `store.schedules`）：`cron`（五段，最低每分钟一次）或一次性的 `at`，加时区 `tz`（IANA 名，空 = 服务器本地时间）、
+- `Routine`（旧名 `Schedule`，仍存在 `store.schedules`）：`cron`（五段，最低每分钟一次）或一次性的 `at`，加时区 `tz`（IANA 名，空 = 服务器本地时间；不指定时用这个人的时区 `User.tz`）、
   结束时间 `end_at`、推送会话 `conversation_id`（空 = 主会话；新建默认新开一个会话，标题“定时：<名字>”）、`catch_up`；`created_by` 是 `user`、`signup` 或助理。
   设计见 [docs/scheduled-tasks.md](../scheduled-tasks.md)（R1 已实现）。
   助理用 `schedule(title, instruction, cron? | after_minutes?)` 按主人的话建，`list_schedules` / `cancel_schedule` 列出、取消；
   人在助理对话的“助理与定时”里新建、修改（名字、指令、时间、时区、结束时间、执行的 Agent、结果放在哪个会话）、开关、删除：
   `POST /api/schedules`、`PATCH` / `DELETE /api/schedules/<id>`、`GET /api/schedules`（带 `next_run_at`、`last_run`、推送会话）、
   `GET /api/schedules/<id>/runs`（最近的执行记录）、`GET /api/schedules/preview?cron&tz`（接下来几次）。只给主人看；校验不过返回 409。
+  没动的结束时间不再校验（过了期的也能改名字）；一次性的到点时间不能晚于结束时间。
+- 时区：前端登录后发现 `User.tz` 为空就把浏览器的时区报上来（`PUT /api/me/tz`）；注册时默认建的、还按服务器时间的早报一并改到这个时区。
+  之后界面上和助理工具建定时不写时区时用它；明确传空字符串才是服务器时间。
 - `run_schedules` 在插件触发之后跑到点的定时（时间计算在 `matrix/routines.py`）：同一分钟只触发一次（`last_due`）；夏令时拨快跳过的那一分钟不触发，
   拨慢重复的那一小时只算第一次；一次性的触发后停用，过了 `end_at` 停用（`paused_reason=ended`）。不再有每天次数上限；每人最多 `max_schedules`（50）个。
   到点往执行 Agent 席位的收件箱投 `{"kind": "schedule", "run_id"}`，提示词写明定时的名字、指令与现在时间。
-- 每次到点记一条 `RoutineRun`（`store.routine_runs`，每个定时留最近 200 条）：`delivered` → `done` / `nothing_new` / `error`，
+- 每次到点记一条 `RoutineRun`（`store.routine_runs`，每个定时留最近 `ROUTINE_RUNS_KEPT`（50）条，按定时 id 索引；卸载插件、删项目时插件触发的记录一并删）：
+  `delivered` → `done` / `nothing_new` / `error` / `stopped`（人终止，不算失败），
   或 `skipped`（上一次还在跑或还排着，不叠）、`missed`（服务停着错过、超出宽限）、`failed`（席位停着、Agent 没了、推送会话没了）。
   错过补跑：只补最近一次，宽限 `min(周期的一半, 2 小时)`，提示词里写明是补跑。连续 3 次 `failed` / `error` 停用（`paused_reason=failures`）并在助理对话记一条；
-  推送会话被删或归档时停用（`conversation_gone`），并在助理对话记一条。停用期间的到点不算错过：重新打开从那一刻算起；
-  出错的那一轮不把定时放回收件箱（人让它继续时不重跑过时的指令）；“上一次还在跑”只看正在跑的那一轮里有没有这个定时。
+  推送会话被删或归档时停用（`conversation_gone`），并在助理对话记一条。停用期间的到点不算错过：新建、改时间、重新打开都从那一刻算起，之前的到点不补。
+  只由定时唤醒的一轮出错：不放回收件箱、不卡住席位，记出错、算进连续失败，下次到点照常再跑（人终止的仍停着等人决定）；
+  “上一次还在跑”只看正在跑的那一轮里有没有这个定时。
   旧数据没有 `last_due`：读入时从上次触发的那一分钟（或读入的时候）算起，升级不补跑、不记错过。改定时校验不过时一个字段都不改。
 - 插件的 `schedule` 触发行为不变（照旧是带 `via` 的用户消息、启用人为下发人、不补跑），只是到点也记一条执行记录（`routine_id` 为 `plugin:<项目 id>:<插件>:<触发 key>`）。
 - 定时轮次**没有下发人**（`ctx.addressed` 为空）：`open_request` 被拒绝，不能登记用户任务（不变量 10、21）。

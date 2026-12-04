@@ -524,10 +524,14 @@ class ScheduleIn(BaseModel):
     cron: str = ""
     at: float | None = None
     after_minutes: int | None = None
-    tz: str = Field("", max_length=64)
+    tz: str | None = Field(None, max_length=64)  # 不填用这个人的时区；空字符串 = 服务器时间
     end_at: float | None = None
     agent_id: str | None = None          # 执行的 Agent（自己的）；不填是自己的助理
     conversation: str = "new"            # 推送会话：new（新开一个，默认）| main（私聊主会话）| 和它的某个私聊会话 id
+
+
+class TzIn(BaseModel):
+    tz: str = Field(max_length=64)
 
 
 class SchedulePatch(BaseModel):
@@ -913,6 +917,11 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
         auth.logout(store, request.cookies.get(auth.COOKIE))
         response.delete_cookie(auth.COOKIE, path="/")
         return {"ok": True}
+
+    @app.put("/api/me/tz")
+    def set_my_tz(body: TzIn, user: Me) -> dict:
+        """前端报上浏览器的时区：定时任务的默认时区（注册时的早报一并改过来）。"""
+        return network.set_user_tz(user.id, body.tz)
 
     @app.get("/api/me")
     def whoami(user: Me) -> dict:

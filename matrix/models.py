@@ -714,9 +714,10 @@ class User:
     created_at: float = field(default_factory=time.time)
     # 公司账号（docs/login-driver-authoring.md）：登录入口 id → 这个人在那个身份系统里的标识。用公司账号建的账号没有密码
     sso: dict[str, str] = field(default_factory=dict)
+    tz: str = ""                         # IANA 时区（浏览器报上来的）：定时任务的默认时区；空 = 还不知道，按服务器时间
 
     def public(self) -> dict[str, Any]:
-        return {"id": self.id, "email": self.email, "assistant_id": self.assistant_id}
+        return {"id": self.id, "email": self.email, "assistant_id": self.assistant_id, "tz": self.tz}
 
 
 @dataclass
@@ -810,7 +811,7 @@ class RoutineRun:
     scheduled_for: float                 # 本该到点的时间
     revision: int = 1
     fired_at: float | None = None
-    status: str = "pending"              # pending | delivered | skipped | missed | failed | done | nothing_new | error
+    status: str = "pending"              # pending | delivered | skipped | missed | failed | done | nothing_new | error | stopped
     reason: str = ""
     agent_id: str = ""                   # 这次叫到的 Agent
     conversation_id: str = ""            # 这次的推送会话

@@ -428,8 +428,9 @@ TOOLS = [
             "properties": {
                 "title": {"type": "string", "description": "定时叫什么（如：早报）"},
                 "instruction": {"type": "string", "description": "到点时要你做什么，写成交给你自己的话"},
-                "cron": {"type": "string", "description": "重复的：五段 cron（分 时 日 月 周，本地时间），如 0 9 * * 1-5"},
-                "after_minutes": {"type": "string", "description": "一次性的：过多少分钟（至少 10）"},
+                "cron": {"type": "string", "description": "重复的：五段 cron（分 时 日 月 周，按所有者的时区），如 0 9 * * 1-5；最快每分钟一次"},
+                "after_minutes": {"type": "string", "description": "一次性的：过多少分钟（至少 1）"},
+                "tz": {"type": "string", "description": "可选：IANA 时区名（如 Asia/Shanghai）；不写用所有者的时区"},
             },
             "required": ["title", "instruction"],
             "additionalProperties": False,

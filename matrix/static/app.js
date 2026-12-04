@@ -120,6 +120,10 @@ async function submitAuth(e) {
 // 登录后：拿到身份（第一次会带上网络给的助理）
 async function enter() {
   S.me = await api("/api/me");
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (!S.me.tz && tz) {  // 第一次：报上浏览器的时区，定时（包括注册时的早报）按它算
+    api("/api/me/tz", { method: "PUT", body: { tz } }).then(() => { S.me.tz = tz; S.schedules = null; }).catch(() => {});
+  }
   $("#me-email").textContent = S.me.email;
   $("#me-initial").textContent = (S.me.email[0] || "?").toUpperCase();
   $("#me-btn").title = S.me.email;
@@ -3803,7 +3807,7 @@ async function loadSchedules() {
 }
 
 const SCHED_STATUS = { done: "已完成", nothing_new: "没有新情况", error: "出错", failed: "没送达", skipped: "跳过（上一次还在跑）",
-  missed: "错过", delivered: "进行中", pending: "等待" };
+  missed: "错过", delivered: "进行中", pending: "等待", stopped: "被终止" };
 const SCHED_PAUSED = { user: "已停用", failures: "连续失败，已停用", conversation_gone: "推送会话不在了", ended: "已结束" };
 const schedTime = (ts, tz) => {
   try { return new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", weekday: "short", hour: "2-digit", minute: "2-digit",
@@ -3919,7 +3923,7 @@ function editSchedule(x) {
       <input name="sched_at" type="datetime-local" value="${x?.at ? localInput(x.at, x.tz) : ""}" aria-label="到点时间（按下面的时区）" data-for="once">
       <input name="sched_cron" value="${esc(init.cron || "")}" placeholder="分 时 日 月 周" aria-label="cron" data-for="cron">
     </div></div>
-    <div class="field"><label for="se-tz">时区</label><input id="se-tz" name="sched_tz" list="se-tzs" value="${esc(x ? x.tz : browserTz)}" placeholder="空 = 服务器时间">
+    <div class="field"><label for="se-tz">时区</label><input id="se-tz" name="sched_tz" list="se-tzs" value="${esc(x ? x.tz : S.me?.tz || browserTz)}" placeholder="空 = 服务器时间">
       <datalist id="se-tzs">${[browserTz, "Asia/Shanghai", "UTC", "America/New_York", "Europe/London"].filter(Boolean).map((z) => `<option value="${esc(z)}">`).join("")}</datalist></div>
     <p class="muted small sched-preview" aria-live="polite"></p>
     <div class="field"><label for="se-end">结束时间（可空，按上面的时区）</label><input id="se-end" name="sched_end" type="datetime-local" value="${x?.end_at ? localInput(x.end_at, x.tz) : ""}"></div>

@@ -328,6 +328,7 @@ class Store:
         self.held: dict[str, Held] = {}        # 用到别处资料、等所有者确认的输出（不变量 22）
         self.schedules: dict[str, Schedule] = {}  # 定时任务（models.Routine；存储键沿用 schedules）
         self.routine_runs: dict[str, RoutineRun] = {}  # 定时任务每次到点的记录（每个定时留最近 ROUTINE_RUNS_KEPT 条）
+        self._runs_by: dict[str, list[str]] = {}  # 定时 id → 它的执行记录 id（按记下的先后）：不用每次扫全部记录；不落盘，读入时重建
         self.releases: dict[str, Release] = {}    # 项目发出去的发布物（不变量 23）
         self.im_channels: dict[str, ImChannel] = {}  # IM 机器人（个人的与部署方的）
         self.im_bindings: dict[str, ImBinding] = {}  # 人在 IM 机器人上的身份
@@ -488,6 +489,32 @@ class Store:
             **({"attachment_refs": self.attachment_refs} if self.attachment_refs else {}),
         }
 
+    # ---- 定时任务的执行记录：按定时 id 索引 ----
+    def add_run(self, run: RoutineRun) -> None:
+        self.routine_runs[run.id] = run
+        self._runs_by.setdefault(run.routine_id, []).append(run.id)
+
+    def runs_of(self, routine_id: str) -> list[RoutineRun]:
+        """一个定时的执行记录，按本该到点的时间从早到晚。"""
+        runs = [r for i in self._runs_by.get(routine_id, ()) if (r := self.routine_runs.get(i)) is not None]
+        return sorted(runs, key=lambda r: r.scheduled_for)
+
+    def drop_runs(self, routine_id: str, keep: int = 0) -> None:
+        """删掉一个定时的执行记录，只留最近 keep 条。"""
+        runs = self.runs_of(routine_id)
+        gone = runs[:len(runs) - keep] if keep else runs
+        for r in gone:
+            self.routine_runs.pop(r.id, None)
+        left = [r.id for r in runs[len(gone):]]
+        if left:
+            self._runs_by[routine_id] = left
+        else:
+            self._runs_by.pop(routine_id, None)
+
+    def drop_runs_with_prefix(self, prefix: str) -> None:
+        for rid in [k for k in self._runs_by if k.startswith(prefix)]:
+            self.drop_runs(rid)
+
     def save(self) -> None:
         t0 = time.perf_counter()
         with self.lock:
@@ -631,8 +658,9 @@ class Store:
                 x = {**x, "last_due": float(last * 60) if isinstance(last, int)
                      else float(int((x.get("last_fired") or loaded_at) // 60) * 60)}
             self.schedules[x["id"]] = Schedule(**_known(Schedule, x))
-        for x in raw.get("routine_runs", []):  # 旧数据没有：缺省为空
-            self.routine_runs[x["id"]] = RoutineRun(**_known(RoutineRun, x))
+        self.routine_runs, self._runs_by = {}, {}
+        for x in sorted(raw.get("routine_runs", []), key=lambda x: x.get("scheduled_for") or 0):  # 旧数据没有：缺省为空
+            self.add_run(RoutineRun(**_known(RoutineRun, x)))
         for r in raw.get("releases", []):  # 旧数据没有：缺省为空
             self.releases[r["id"]] = Release(**_known(Release, r))
         for x in raw.get("im_channels", []):  # 旧数据没有：缺省为空

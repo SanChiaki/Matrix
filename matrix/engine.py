@@ -696,8 +696,7 @@ class Network:
             del self.store.agents[agent_id]
             for x in [x for x in self.store.schedules.values() if x.agent_id == agent_id]:  # 定时随 Agent 删除
                 del self.store.schedules[x.id]
-                for r in [r for r in self.store.routine_runs.values() if r.routine_id == x.id]:
-                    del self.store.routine_runs[r.id]
+                self.store.drop_runs(x.id)
             for d in self.store.drafts.values():
                 if d.agent_id == agent_id and d.status == "pending":
                     d.status, d.decided_at = "discarded", time.time()
@@ -835,6 +834,7 @@ class Network:
             if any(c.project_id == project_id and c.status != "idle" for c in self.store.conversations.values()):
                 raise NetworkError("项目内有进行中的对话，不能删除")
             del self.store.projects[project_id]
+            self.store.drop_runs_with_prefix(f"plugin:{project_id}:")  # 插件定时触发的执行记录
             for r in self.store.releases.values():  # 项目没了，发出去的一并撤回（不变量 23）
                 if r.project_id == project_id and r.status == "active":
                     r.status, r.follow = "withdrawn", False
@@ -2835,6 +2835,7 @@ class Network:
             shutil.rmtree(self.store.project_plugins_dir(g.id) / name, ignore_errors=True)
             self.vault.delete(self._secret_key(g.id, name))
             del g.plugins[name]
+            self.store.drop_runs_with_prefix(f"plugin:{g.id}:{name}:")  # 定时触发的执行记录不随记录保留
             self._archive_changed(g, "plugin.uninstall", by_user=actor, plugin=name)
         self._archive_saved(g, f"主持人卸载了插件「{meta.get('title', name)}」（记录保留，重新安装后恢复）")
         return g
@@ -3727,7 +3728,7 @@ class Network:
                                 ["web.research", "file.write", "connector.use", "delegate"], True, None, "signup",
                                 user_id)
             conv = self._ensure_dm(a, user_id)
-            self._new_schedule(user_id, a.id, "早报", MORNING_BRIEF, "0 9 * * 1-5", None, "signup")
+            self._new_schedule(user_id, a.id, "早报", MORNING_BRIEF, "0 9 * * 1-5", None, "signup", tz=u.tz)
             self.store.save()
         self.bus.emit("agent.updated", agent=a.to_dict())
         self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
@@ -4659,6 +4660,8 @@ class Network:
             raise NetworkError("一次性的到点时间要在将来")
         if end_at is not None and end_at <= now:
             raise NetworkError("结束时间要在将来")
+        if at is not None and end_at is not None and at >= end_at:
+            raise NetworkError("一次性的到点时间在结束时间之后，永远不会到点")
         return cron, at
 
     def _schedule_conv(self, owner: str, agent: AgentNode, choice: str, title: str,
@@ -4704,7 +4707,7 @@ class Network:
         s = Schedule(id=sid, owner_id=owner, agent_id=agent_id, title=title, instruction=instruction,
                      cron=cron, at=at, tz=(tz or "").strip(), end_at=end_at, catch_up=catch_up,
                      conversation_id=conv_id, created_by=created_by, created_at=now,
-                     last_due=float(int(now // 60) * 60 - 60) if cron else None)
+                     last_due=now if cron else None)
         self.store.schedules[s.id] = s
         return s
 
@@ -4735,8 +4738,7 @@ class Network:
     def schedule_view(self, s: Schedule) -> dict[str, Any]:
         """调用方持有锁。"""
         conv = self._schedule_target(s)
-        runs = sorted((r for r in self.store.routine_runs.values() if r.routine_id == s.id),
-                      key=lambda r: r.scheduled_for)
+        runs = self.store.runs_of(s.id)
         last = runs[-1].to_dict() if runs else None
         return {**s.to_dict(), "agent_name": self._name(s.agent_id), "when": _when_text(s),
                 "next_run_at": self.next_run(s),
@@ -4763,14 +4765,46 @@ class Network:
         for c in convs:
             self.bus.emit("conversation.updated", conversation=c.to_dict(full=False))
 
+    def _user_tz(self, user_id: str) -> str:
+        """调用方持有锁（或只读）。这个人的默认时区；不知道为空（服务器时间）。"""
+        u = self.store.users.get(user_id)
+        return u.tz if u is not None else ""
+
+    def set_user_tz(self, user_id: str, tz: str) -> dict[str, Any]:
+        """记下这个人的时区（前端报上浏览器的）。注册时默认建的、还按服务器时间的早报一并改到这个时区：
+        “工作日 9 点”说的是他那里的 9 点。人自己建、选过时区的定时不动。"""
+        tz = (tz or "").strip()
+        try:
+            rt.zone(tz)
+        except rt.RoutineTimeError as e:
+            raise NetworkError(str(e)) from None
+        views = []
+        with self._lock:
+            u = self.store.users.get(user_id)
+            self._check(u is not None, f"user {user_id}")
+            u.tz = tz
+            now = time.time()
+            for s in self.store.schedules.values():
+                if s.owner_id == user_id and s.created_by == "signup" and not s.tz and tz:
+                    s.tz, s.revision = tz, s.revision + 1
+                    if s.cron:
+                        s.last_due = now
+                    views.append(self.schedule_view(s))
+            self.store.save()
+        for v in views:
+            self.bus.emit("schedule.updated", user_id=user_id, schedule=v)
+        return {"tz": tz}
+
     def create_schedule(self, actor: str, title: str, instruction: str, *, cron: str = "", at: float | None = None,
-                        after_minutes: int | None = None, tz: str = "", end_at: float | None = None,
+                        after_minutes: int | None = None, tz: str | None = None, end_at: float | None = None,
                         agent_id: str | None = None, conversation: str = "new") -> dict[str, Any]:
         """人在界面上建一个个人定时：执行 Agent 默认是自己的助理，推送会话默认新开一个。"""
         with self._lock:
             aid = agent_id or getattr(self.assistant_of(actor), "id", "")
             if not aid:
                 raise NetworkError("要选一个执行的 Agent")
+            if tz is None:  # 没说时区：用这个人的（空字符串是明确要服务器时间）
+                tz = self._user_tz(actor)
             s = self._new_schedule(actor, aid, title, instruction, cron, after_minutes, "user", at=at, tz=tz,
                                    end_at=end_at, conversation=conversation)
             self.store.save()
@@ -4813,24 +4847,29 @@ class Network:
             raise NetworkError("title 与 instruction 不能为空")
         tz = str(changes["tz"]).strip() if "tz" in changes else s.tz
         end_at = changes["end_at"] if "end_at" in changes else s.end_at
+        new_end = end_at if end_at != s.end_at else None  # 没动的结束时间不再校验：过了期的定时也能改名字
         given = any(changes.get(k) not in (None, "") for k in self._SCHEDULE_TIME_FIELDS)
         if given:
             cron, at = self._schedule_time(str(changes.get("cron") or ""), changes.get("at"),
-                                           changes.get("after_minutes"), tz, end_at, now)
+                                           changes.get("after_minutes"), tz, new_end, now)
+            if at is not None and end_at is not None and at >= end_at:
+                raise NetworkError("一次性的到点时间在结束时间之后，永远不会到点")
         elif s.cron and ("tz" in changes or "end_at" in changes):
-            cron, at = self._schedule_time(s.cron, None, None, tz, end_at, now)
+            cron, at = self._schedule_time(s.cron, None, None, tz, new_end, now)
         else:  # 一次性的只改时区：到点时间是绝对的，不变
             try:
                 rt.zone(tz)
             except rt.RoutineTimeError as e:
                 raise NetworkError(str(e)) from None
-            if "end_at" in changes and end_at is not None and end_at <= now:
+            if new_end is not None and new_end <= now:
                 raise NetworkError("结束时间要在将来")
             cron, at = s.cron, s.at
+            if at is not None and new_end is not None and at >= new_end and s.last_fired is None:
+                raise NetworkError("一次性的到点时间在结束时间之后，永远不会到点")
         if (cron, at, tz) != (s.cron, s.at, s.tz):
-            # 新的时间从现在算起：之前的到点不补；这一分钟到点的照常触发
+            # 新的时间从现在这一刻算起：之前的到点不补（这一分钟还没处理的照常触发，见 _due_personal）
             s.cron, s.at, s.tz, s.last_fired = cron, at, tz, None
-            s.last_due = float(int(now // 60) * 60 - 60)
+            s.last_due = now
             if s.paused_reason == "ended" and "enabled" not in changes:
                 s.enabled, s.paused_reason = True, ""
             content = True
@@ -4864,8 +4903,8 @@ class Network:
             raise NetworkError("已经过了结束时间：先改结束时间")
         if enabled and s.conversation_id and self._schedule_target(s) is None:
             raise NetworkError("推送会话已经不在了：先选一个推送会话")
-        if enabled and not s.enabled and s.cron:  # 停用期间的到点不算错过：从现在算起（这一分钟到点的照常触发）
-            s.last_due = float(int(time.time() // 60) * 60 - 60)
+        if enabled and not s.enabled and s.cron:  # 停用期间的到点不算错过：从现在这一刻算起
+            s.last_due = time.time()
         s.enabled = enabled
         s.paused_reason = "" if enabled else "user"
         if enabled:
@@ -4884,8 +4923,7 @@ class Network:
         with self._lock:
             s = self._own_schedule(schedule_id, actor)
             del self.store.schedules[s.id]
-            for r in [r for r in self.store.routine_runs.values() if r.routine_id == s.id]:
-                del self.store.routine_runs[r.id]
+            self.store.drop_runs(s.id)
             self.store.save()
         self.bus.emit("schedule.updated", user_id=s.owner_id, schedule={"id": s.id, "deleted": True})
 
@@ -4893,8 +4931,7 @@ class Network:
         """一个定时的执行记录，最近的在前。"""
         with self._lock:
             s = self._own_schedule(schedule_id, actor)
-            runs = sorted((r for r in self.store.routine_runs.values() if r.routine_id == s.id),
-                          key=lambda r: -r.scheduled_for)
+            runs = self.store.runs_of(s.id)[::-1]
             return [r.to_dict() for r in runs[:max(1, min(int(limit), ROUTINE_RUNS_KEPT))]]
 
     @staticmethod
@@ -4920,7 +4957,8 @@ class Network:
             # 推送会话就是现在这个助理对话（主会话存成空）
             s = self._new_schedule(conv.owner_id or "", ctx.agent_id, str(args.get("title", "")),
                                    str(args.get("instruction", "")), cron, minutes, ctx.agent_id,
-                                   tz=str(args.get("tz", "")).strip(), conversation=conv.id)
+                                   tz=str(args.get("tz") or "").strip() or self._user_tz(conv.owner_id or ""),
+                                   conversation=conv.id)
             view = self.schedule_view(s)
             m = self._home_event(conv, f"{self._name(ctx.agent_id)} 新建了定时「{s.title}」：{view['when']}。"
                                        "可以在定时列表里改、停用或删除", ctx.agent_id)
@@ -4955,11 +4993,9 @@ class Network:
     def _record_run(self, routine_id: str, owner: str, scheduled_for: float, **kw: Any) -> RoutineRun:
         """调用方持有锁。记一次到点；同一个定时只留最近 ROUTINE_RUNS_KEPT 条。"""
         run = RoutineRun(id=new_id("run"), routine_id=routine_id, owner_id=owner, scheduled_for=scheduled_for, **kw)
-        self.store.routine_runs[run.id] = run
-        mine = sorted((r for r in self.store.routine_runs.values() if r.routine_id == routine_id),
-                      key=lambda r: r.scheduled_for)
-        for old in mine[:-ROUTINE_RUNS_KEPT]:
-            del self.store.routine_runs[old.id]
+        self.store.add_run(run)
+        if len(self.store._runs_by.get(routine_id, ())) > ROUTINE_RUNS_KEPT:
+            self.store.drop_runs(routine_id, keep=ROUTINE_RUNS_KEPT)
         return run
 
     def _due_personal(self, now: float) -> tuple[list[tuple[str, float, bool]], list[str]]:
@@ -5103,13 +5139,13 @@ class Network:
                 if run is None:
                     continue
                 run.status, run.finished_at = status, time.time()
-                run.reason = error[:300] if status == "error" else ""
+                run.reason = error[:300] if status in ("error", "stopped") else ""
                 s = self.store.schedules.get(run.routine_id)
                 if s is None:
                     continue
                 if status == "error":
                     self._schedule_failed(s, error[:300] or "运行失败")
-                else:
+                elif status != "stopped":  # 人终止的不算失败，也不清零
                     s.failures, s.error = 0, ""
                 views.append((s.owner_id, self.schedule_view(s)))
             self.store.save()
@@ -6092,15 +6128,22 @@ class Network:
             return
         # 定时的那一项不放回去：这次已记为出错，等人让它继续时再跑一遍过时的指令只会误导；下次到点照常
         self._requeue(seat, [it for it in items if it.get("kind") != "schedule"])
-        self._finish_schedule_runs(items, "error", res.error or "运行失败")
+        stopped = res.error_class == "stopped"
+        self._finish_schedule_runs(items, "stopped" if stopped else "error", res.error or "运行失败")
+        # 只由定时唤醒的一轮：没有人等着它接着做，不卡住席位（卡住的话之后每次到点都没送达，高频定时很快就被停用）；
+        # 出错算进连续失败，下次到点照常再跑。人终止的仍然停着，等人决定
+        hold = not scheduled_only or stopped
         with self._lock:
-            seat.blocked = res.error or "运行失败"
+            if hold:
+                seat.blocked = res.error or "运行失败"
             if seat.dsh_session_id:  # 消息已经进了会话：续接时靠会话历史，不重复送；没拿到会话则下次重发
                 seat.seen = upto
             tasks = [t for t in self.store.tasks.values() if t.conversation_id == conv.id and t.delegator_id == agent.id]
             knowledge = [k for k in self.store.knowledge.values() if sid in k.visible_to]
         text = format_failure(agent.name, res.error or "", res.error_class or "runtime_error", tasks, knowledge,
                               self._name)
+        if not hold:
+            text = text.rsplit("\n", 1)[0] + "\n这一次定时没做成，下次到点会照常再跑；要现在补做，在这里说一句。"
         # 失败说明跟着对话走：看得到对话的人都看得到（续接仍只给 @ 它的人，may_steer_seat）
         self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id, text=text,
                                    task_ids=ctx.created, steps=steps, wake=wake,
@@ -11271,7 +11314,7 @@ SESSION_MESSAGES = 20  # 项目会话推送的群聊最近消息条数
 SESSION_REQUESTS = 15  # 项目会话推送的没结束的用户任务条数
 HOME_MESSAGES = 3      # 助理对话的总览里每个项目带的群聊最近消息条数
 HOME_REQUESTS = 5      # 助理对话的总览里每个项目带的没结束的用户任务条数
-ROUTINE_RUNS_KEPT = 200  # 每个定时任务留最近几条执行记录（docs/scheduled-tasks.md 3.2）
+ROUTINE_RUNS_KEPT = 50  # 每个定时任务留最近几条执行记录：记录全量在内存里、每次保存都要比对，不多留（docs/scheduled-tasks.md 3.2）
 NOTHING_NEW = "没有新情况"  # 定时到点时没有值得说的：助理只回这一句，网络就不往助理对话发
 ROUTE_PASS = "（略过）"  # 被插件 route 叫来看、不是自己的事：只回这一句，网络就不往群聊发
 ASSISTANT_DESCRIPTION = ("你的助理：帮你汇总各项目等你处理的事，按你的话定时提醒，"
