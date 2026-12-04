@@ -101,7 +101,7 @@ sequenceDiagram
 | `conversation_id` | string | 在哪个对话下发的 |
 | `conversation_title` / `conversation_kind` | string | 对话标题、类型（`project` 群聊 / `session` 项目会话 / `dm` 私聊） |
 | `message_id` | string | 下发它的那条消息 |
-| `reply_to` | string[] | `[message_id]`，和事件、消息的 `reply_to` 同一个口径（建卡时定下，之后不变）；看不到所在对话的人拿到的卡片没有这个字段 |
+| `reply_to` | string[] | 和这张卡有关的用户消息：`message_id`，加上之后动过它的那几轮（交付、在对话里代验收 / 代退回）在回答的消息，按先后、只增不减；看板上的操作不加。和事件、消息的 `reply_to` 同一个口径，只盯某一条用户消息的 `reply_to` 也收得到这张卡的变化。看不到所在对话的人拿到的卡片没有这个字段 |
 | `project_id` / `project_name` | string? | 所在项目；私聊里的任务可以没有 |
 | `task_ids` | string[] | 这个任务下挂的委托：**只含这个用户看得到的**（委托所在对话里的人、委托两端的所有者） |
 | `delegations` | integer | `task_ids` 的个数 |

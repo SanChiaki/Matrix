@@ -630,6 +630,9 @@ class UserRequest:
     reviewed_by: str | None = None       # 验收的人（网络认定）
     accepted_by_message_id: str | None = None  # 代验收依据；看板操作无消息
     reopened_by_message_id: str | None = None  # 最近一次代退回的依据（reopen_request）；看板退回无消息
+    # 和这张卡有关的用户消息：交代它的那条，加上之后动过它（交付、代验收、代退回）的那几轮在回答的消息。
+    # 只增不减，看板上的操作不加；业务系统盯哪一条用户消息都收得到它的变化。旧数据没有时按 [message_id]
+    reply_to: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

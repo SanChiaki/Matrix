@@ -1117,7 +1117,7 @@ data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conve
 
 | 事件 | 带不带 | 在哪里 | 取值 |
 |---|---|---|---|
-| `message.added` | 带 | `data.message.reply_to` | Agent 的回答、系统的失败说明、出自某一轮的事件消息（草稿、确认卡提示等）：那一轮在回答的消息；人发的消息、成员变动等：`[]` |
+| `message.added` | 带 | `data.message.reply_to` | Agent 的回答、系统的失败说明、出自某一轮的事件消息（草稿、确认卡提示等）：那一轮在回答的消息；用户任务的进展消息：同那张卡的 `request.reply_to`；人发的消息、成员变动等：`[]` |
 | `conversation.updated` | 带 | `data.reply_to` | **快照**：这个会话此刻在处理的用户消息（正在跑的那一轮、收件箱里排着的、没做完的委托），空闲时 `[]`；集合一变就推一条（状态没变也推） |
 | `conversation.deleted` | 带 | `data.reply_to` | 总是 `[]`（只有归档、空闲的会话能删） |
 | `message.delta`（临时事件） | 带 | `data.reply_to` | 正在输出的这一轮在回答的消息 |
@@ -1130,7 +1130,7 @@ data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conve
 | `held.updated` | 带 | `data.held.reply_to` | 被拦下等确认的那条回复或交付对应的消息 |
 | `proposal.updated` | 带 | `data.proposal.reply_to` | 提议的那一轮在回答的消息 |
 | `draft.updated` | 带 | `data.draft.reply_to` | 助理对话里起草的那一轮在回答的消息 |
-| `request.updated` | 带 | `data.request.reply_to` | `[message_id]`：交代这个用户任务的那条用户消息（建卡时定下，之后不变；看板、任务详情返回的卡片也带） |
+| `request.updated` | 带 | `data.request.reply_to` | 和这张卡有关的用户消息：交代它的那条（`message_id`），加上之后动过它的那几轮（交付、在对话里验收或退回）在回答的消息，只增不减。比如 msg-A 交代、回答 msg-B 的那一轮交付，就是 `[msg-A, msg-B]`，盯哪一条都收得到；在看板上操作不加新 id。看板、任务详情返回的卡片也带；任务进展的事件消息（“完成了…”）的 `message.reply_to` 同它 |
 | `project.updated`、`project.invited`、`project.left`、`project.deleted` | 不带 | — | 项目与参与者的变化，和哪条消息都无关 |
 | `agent.updated`、`agent.deleted`、`public.updated`、`device.connected`、`device.disconnected` | 不带 | — | Agent 与设备 |
 | `plugin.records`、`plugin.violation`、`plugin.catalog`、`plugin.submission`、`release.updated` | 不带 | — | 插件与对外页面 |
@@ -1251,7 +1251,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | `approval.updated` | 网页用 | 端侧 Agent 申请工作区外溢、连接器写操作要确认等，审批建了或有了结果 | 审批的决定人（Agent 的所有者，或连接器的授权人） | `approval`：`{id, kind, agent_id, owner_id, conversation_id, context_id, reply_to, tool, reason, args, status, note, created_at, decided_at, …}`；`status` 是 `pending` / `approved` / `rejected` | `{"approval": {"id": "appr-77c0", "kind": "connector", "agent_id": "agent-b5b043fe", "owner_id": "user-64f8ac13", "conversation_id": "conv-fdfe42ba", "tool": "create_invoice", "reason": "…让 报销助手 用你的「财务」（create_invoice）", "status": "pending", "created_at": 1795678120.0, "decided_at": null, …}}` |
 | `held.updated` | 网页用 | 一条回复或交付用到了别处的资料，等所有者确认；或已经确认 / 重写 | 只有那个所有者（会话里的其他人看到的是一条 `role: event`、带 `held_id` 的 `message.added`） | `user_id`：所有者<br>`held`：`{id, kind: reply / delivery, agent_id, agent_name, project_id, project_name, conversation_id, reply_to, text, sources, source_names, audience, audience_emails, status, created_at, decided_at}` | `{"user_id": "user-64f8ac13", "held": {"id": "held-1b2c", "kind": "reply", "agent_id": "agent-b5b043fe", "text": "底线是 50 万", "source_names": ["「Q」"], "audience_emails": ["bob@x.io"], "status": "pending", …}}` |
 | `proposal.updated` | 网页用 | Agent 提议新建成员、改纲要、加技能或插件，提议建了或有了结果 | 审核提议的人 | `proposal`：`{id, kind, proposer_id, conversation_id, project_id, name, description, reason, status, note, reply_to, created_at, decided_at, …}` | `{"proposal": {"id": "prop-9e01", "kind": "member", "proposer_id": "agent-b5b043fe", "project_id": "prj-2ed74cc5", "name": "税务顾问", "reason": "需要查进项税", "status": "pending", …}}` |
-| `request.updated` | 网页用 | 看板上的用户任务（人交代的有交付目标的事）建了、交付了、验收了 | 下发的人和接任务的 Agent 的所有者 | `conversation_id`：在哪个对话里下发的<br>`request`：用户任务卡片 `{id, title, expected_outcome, status, summary, agent_id, requester_id, message_id, reply_to, task_ids, delegations, project_id, revisions, feedback, created_at, delivered_at, finished_at, …}`；`reply_to` 是 `[message_id]`；`task_ids` 只含这个用户看得到的委托。完整字段见 [task-tracking-api.md](task-tracking-api.md) 3.1 | `{"conversation_id": "conv-fdfe42ba", "request": {"id": "req-4d10", "title": "整理 11 月差旅报销", "status": "delivered", "agent_id": "agent-b5b043fe", "requester_id": "user-05730ea0", "task_ids": ["task-5f2a"], …}}` |
+| `request.updated` | 网页用 | 看板上的用户任务（人交代的有交付目标的事）建了、交付了、验收了 | 下发的人和接任务的 Agent 的所有者 | `conversation_id`：在哪个对话里下发的<br>`request`：用户任务卡片 `{id, title, expected_outcome, status, summary, agent_id, requester_id, message_id, reply_to, task_ids, delegations, project_id, revisions, feedback, created_at, delivered_at, finished_at, …}`；`reply_to` 是和这张卡有关的用户消息（见“哪些事件带 `reply_to`”）；`task_ids` 只含这个用户看得到的委托。完整字段见 [task-tracking-api.md](task-tracking-api.md) 3.1 | `{"conversation_id": "conv-fdfe42ba", "request": {"id": "req-4d10", "title": "整理 11 月差旅报销", "status": "delivered", "agent_id": "agent-b5b043fe", "requester_id": "user-05730ea0", "task_ids": ["task-5f2a"], …}}` |
 
 ##### 项目与参与者
 

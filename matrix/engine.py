@@ -8383,6 +8383,7 @@ class Network:
                 return f"这条消息已经登记为任务 {dup.id}", True
             r = UserRequest(id=new_id("req"), conversation_id=ctx.conversation_id, agent_id=ctx.agent_id,
                             requester_id=src.user_id or (conv.owner_id if conv else None), message_id=src.id,
+                            reply_to=_merge_ids([src.id], self._ctx_reply_to(ctx)),
                             title=title[:120], expected_outcome=outcome[:1000],
                             # 项目归属由网络按所在对话认定，模型不知道也不填
                             project_id=conv.project_id if conv else None)
@@ -8409,6 +8410,7 @@ class Network:
             if running:
                 return f"还有委托没有回报（{', '.join(running)}）：等它们交付或失败后再交付", True
             r.status, r.summary, r.delivered_at = "in_review", summary[:4000], time.time()
+            self._touch_request(r, ctx)
             self.store.save()
         self._request_event(r, f"{self._name(r.agent_id)} 完成了「{r.title}」，等{self._who(r.requester_id)}验收")
         return f"已交付 {r.id}，等下发的人验收；要修改会通知你。", False
@@ -8428,6 +8430,7 @@ class Network:
             if running:
                 return f"还有委托没有回报（{', '.join(running)}）：等它们交付或失败后再验收", True
             self._complete_request(r, r.requester_id, sources[-1].id)
+            self._touch_request(r, ctx)
             self.store.save()
         self._request_event(r, f"{self._name(r.agent_id)} 按{self._who(r.requester_id)}的指示验收了「{r.title}」")
         self._after_accepted(r)
@@ -8456,6 +8459,7 @@ class Network:
             src = sources[-1]
             r.status, r.revisions, r.delivered_at = "in_progress", r.revisions + 1, None
             r.feedback, r.reopened_by_message_id = src.text[:2000], src.id
+            self._touch_request(r, ctx)
             self.store.save()
         self._request_event(r, f"{self._name(r.agent_id)} 按{self._who(r.requester_id)}的修改要求把「{r.title}」退回进行中")
         return f"已退回进行中 {r.id}（第 {r.revisions} 次修改）。改完用 deliver_request 重新交付（request_id: {r.id}）。", False
@@ -8465,12 +8469,20 @@ class Network:
         r.status, r.finished_at = "completed", time.time()
         r.reviewed_by, r.accepted_by_message_id = reviewer, message_id
 
+    def _request_reply_to(self, r: UserRequest) -> list[str]:
+        """和这张卡有关的用户消息（UserRequest.reply_to）；旧数据没有记时是 [message_id]。"""
+        return _merge_ids([r.message_id] if r.message_id else [], r.reply_to)
+
+    def _touch_request(self, r: UserRequest, ctx: ExecContext) -> None:
+        """调用方持有锁。这一轮动了这张卡（交付、代验收、代退回）：把这一轮在回答的消息记进它的 reply_to（整体赋值）。"""
+        r.reply_to = _merge_ids(self._request_reply_to(r), self._ctx_reply_to(ctx))
+
     def _request_event(self, r: UserRequest, text: str | None = None) -> None:
         """调用方不持有锁。任务状态变化写进对话（公开的进展），推送给看板。"""
         conv = self.store.conversations.get(r.conversation_id)
         if conv is not None and text:
             self._append(conv, Message(id=new_id("msg"), role="event", agent_id=r.agent_id, text=text,
-                                       reply_to=[r.message_id] if r.message_id else []))
+                                       reply_to=self._request_reply_to(r)))
         self.bus.emit("request.updated", conversation_id=r.conversation_id, request=r.to_dict())
 
     def _who(self, user_id: str | None) -> str:
@@ -8544,14 +8556,14 @@ class Network:
     def request_card(self, r: UserRequest, actor: str | None = None) -> dict[str, Any]:
         """调用方持有锁。任务卡：看板、任务详情、request.updated 事件都用它。挂的委托只列这个人看得到的
         （委托只给两端 Agent 的所有者，不变量 13）：下发的人不是两端所有者时看不到委托的 id。
-        reply_to 是 [message_id]；看不到所在对话的人不给（不变量 18）。"""
+        reply_to：和这张卡有关的用户消息（_request_reply_to）；看不到所在对话的人不给（不变量 18）。"""
         conv = self.store.conversations.get(r.conversation_id)
         p = self.store.projects.get(r.project_id or "")
         tasks = [t for t in r.task_ids if t in self.store.tasks and self.can_see_task(self.store.tasks[t], actor)]
         card = {**r.to_dict(), "task_ids": tasks, "agent_name": self._name(r.agent_id), "requester": self._email(r.requester_id),
                 "conversation_title": conv.title if conv else "", "conversation_kind": conv.kind if conv else "",
                 "delegations": len(tasks), "project_name": p.name if p else None,
-                "reply_to": [r.message_id] if r.message_id else []}  # 同 task.reply_to：交代它的那条用户消息
+                "reply_to": self._request_reply_to(r)}  # 交代它的、之后动过它的那几轮在回答的用户消息
         return self._scrub_reply_to(card, actor)
 
     def assign_request(self, request_id: str, project_id: str | None, actor: str | None = None) -> UserRequest:
@@ -11313,6 +11325,11 @@ def _clip_args(args: dict[str, Any], limit: int = 4000) -> dict[str, Any]:
     """确认卡上的参数：太长的字符串截断（原样发出的仍是完整参数）。"""
     return {str(k): (v[:limit] + f"…（共 {len(v)} 字）" if isinstance(v, str) and len(v) > limit else v)
             for k, v in list(args.items())[:50]}
+
+
+def _merge_ids(*lists: list[str]) -> list[str]:
+    """几组消息 id 按先后合并去重。"""
+    return list(dict.fromkeys(i for xs in lists for i in xs))
 
 
 def _short(v: Any, n: int = 200) -> str:

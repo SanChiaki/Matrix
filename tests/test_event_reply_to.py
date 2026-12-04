@@ -388,3 +388,32 @@ def test_request_card_carries_reply_to(tmp_path: Path):
         r = net.store.requests[ev.data["request"]["id"]]
         assert net.request_card(r, alice)["reply_to"] == [m.id]
         assert "reply_to" not in net.request_card(r, bob)
+
+
+def test_request_reply_to_grows_with_the_rounds_that_touch_it(tmp_path: Path):
+    """msg-A 交代的任务在回答 msg-B 的那一轮交付：交付的 request.updated 与进展消息带 msg-A 和 msg-B，
+    只盯 msg-B 的业务系统也收得到；之后在看板上验收不加新 id，盯 msg-A 的照样收得到。"""
+    def handler(call: ScriptCall) -> str:
+        if call.turn == 1:
+            call.tool("open_request", title="整理报销", expected_outcome="一份清单")
+        elif call.turn == 2:                                                  # 同一个会话的第二轮：回答“继续”
+            rid = next(iter(net.store.requests))
+            call.tool("deliver_request", request_id=rid, summary="清单在 out.md")
+        return "好"
+
+    net = Network(ScriptedRuntime(handler), tmp_path, seed=False)
+    alice, = users(net, "alice@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    dm = net.direct_chat(a.id, actor=alice)
+    ma = net.send_message(dm.id, "整理一下报销", background=False, actor=alice)
+    seq = net.bus.last_seq
+    mb = net.send_message(dm.id, "继续", background=False, actor=alice)
+    ev = next(e for e in net.bus.since(seq) if e.type == "request.updated")
+    card = net.event_view("request.updated", ev.data, alice)["request"]
+    assert card["status"] == "in_review" and card["reply_to"] == [ma.id, mb.id]
+    note = next(m for m in reversed(dm.messages) if m.role == "event" and "完成了" in m.text)
+    assert mb.id in note.reply_to
+    seq = net.bus.last_seq
+    net.review_request(card["id"], True, actor=alice)                          # 看板上验收：没有这一轮
+    ev = next(e for e in net.bus.since(seq) if e.type == "request.updated")
+    assert net.event_view("request.updated", ev.data, alice)["request"]["reply_to"] == [ma.id, mb.id]
