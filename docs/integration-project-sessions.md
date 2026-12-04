@@ -5,7 +5,7 @@
 1. **建项目**：创建项目并指定对话的默认 Agent；更换默认 Agent；编辑项目里的 Agent。
 2. **项目会话**：用户在项目里开会话、发消息、收 Agent 的回答。
 
-每个接口的请求参数、返回字段、错误码见 [api-for-business-systems.md](api-for-business-systems.md) 第三节（按接口逐个列出）；这里只写这两个场景要用的，示例里的返回只摘了关键字段。
+每个接口的请求参数、返回字段、错误码见 [api-for-business-systems.md](api-for-business-systems.md) 第四节（按接口逐个列出，对象字段在第三节）；这里只写这两个场景要用的，示例里的返回只摘了关键字段。
 
 向项目资料添加链接用 `POST /api/projects/{project_id}/refs`，请求体 `{name, location, note?}`；保留调用鉴权，不检查项目权限，项目外、邀请尚未接受或已退出的用户也能添加。成功只返回新增引用 `{ref: {id, name, location, note, connector_id, tab}}`，不返回项目详情。项目不存在返回 404，未登录返回 401；字段限制见接口清单的“添加资料链接”。
 
