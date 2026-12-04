@@ -3641,7 +3641,7 @@ class Network:
                 self._plugin_log(g, "plugin.route", plugin=name, message=msg.id, accepted=done, refused=refused)
                 self.store.save()
             for text in events:
-                self._append(conv, Message(id=new_id("msg"), role="event", text=text))
+                self._append(conv, Message(id=new_id("msg"), role="event", text=text, reply_to=_route_reply_to(msg)))
             for aid in kicks:
                 self._kick("seat", seat_id(conv.id, aid))
 
@@ -5449,22 +5449,33 @@ class Network:
         return _dedup(out)  # 来源都是用户消息（@ 它的、插件分派的、委托与目标记着的回答对象）
 
     def _item_reply_ids(self, seat: Seat, items: list[dict[str, Any]], conv: Conversation | None = None) -> list[str]:
-        """调用方持有锁。收件箱里这些条目在等它回答哪些用户消息（口径同 _reply_target）：插件 route 分派的只算人发的
-        （route 也会把一个 Agent 的话转给别的成员）；没记 from_user 的旧条目按消息查一次。"""
+        """调用方持有锁。收件箱里这些条目和哪些用户消息有关（这一轮的 reply_to、会话快照、排队说明共用这一份口径）：
+        @ 它的消息；插件转来的消息（人发的是它自己，Agent 的回答是它在回答的）；交回 / 失败的委托记着的；长期目标记着的；
+        替执行方回答问题、提议有了结果、看板上退回任务、重写被拦下的回复：那个问题 / 提议 / 任务卡 / 回复记着的。定时没有。"""
+        msgs = {m.id: m for m in conv.messages} if conv is not None else {}
         out: list[str] = []
         for it in items:
-            if it.get("kind") == "mention" and it.get("message_id"):
+            kind = it.get("kind")
+            if kind == "mention" and it.get("message_id"):
                 out.append(it["message_id"])
-            elif it.get("kind") == "route" and it.get("message_id"):
-                user = it.get("from_user")
-                if user is None and conv is not None:
-                    user = any(m.id == it["message_id"] and m.role == "user" for m in conv.messages)
-                if user:
+            elif kind == "route" and it.get("message_id"):
+                src = msgs.get(it["message_id"])
+                if src is not None:
+                    out += _route_reply_to(src)
+                elif it.get("from_user"):
                     out.append(it["message_id"])
-            elif it.get("kind") in ("delivered", "failed") and (t := self.store.tasks.get(it.get("task_id", ""))):
+            elif kind in ("delivered", "failed") and (t := self.store.tasks.get(it.get("task_id", ""))):
                 out += t.reply_to
-            elif it.get("kind") == "goal":
+            elif kind == "goal" and seat.goal.get("id") == it.get("goal_id"):
                 out += list(seat.goal.get("reply_to") or [])
+            elif kind == "question" and (q := self.store.questions.get(it.get("question_id", ""))) is not None:
+                out += q.reply_to
+            elif kind == "proposal" and (p := self.store.proposals.get(it.get("proposal_id", ""))) is not None:
+                out += p.reply_to
+            elif kind == "request_changes" and (r := self.store.requests.get(it.get("request_id", ""))) is not None:
+                out += self._request_reply_to(r)
+            elif kind == "rewrite":
+                out += list(it.get("reply_to") or [])
         return _dedup(out)
 
     def _tasks_in(self, conv_id: str) -> list[Task]:
@@ -5479,9 +5490,9 @@ class Network:
     def _seat_waiting(self, conv: Conversation, agent_id: str) -> list[str]:
         """调用方持有锁。这个席位收件箱里排着的、等它回答的用户消息（排队说明的 reply_to）。"""
         seat = conv.seats.get(agent_id)
-        out = [it["message_id"] for it in (seat.inbox if seat else []) if it.get("kind") in ("mention", "route")
-               and it.get("message_id")]
-        return _dedup(out) or (list(seat.reply_to) if seat else [])
+        out = self._item_reply_ids(seat, [it for it in seat.inbox if it.get("kind") in ("mention", "route")], conv) \
+            if seat else []
+        return out or (list(seat.reply_to) if seat else [])
 
     def _emit_conv(self, conv: Conversation) -> Any:
         """推 conversation.updated：在锁里算快照、在锁里推，几个线程同时推时顺序和状态一致（不会推出过时的快照）。
@@ -5864,19 +5875,12 @@ class Network:
     def _reply_target(self, ctx: ExecContext, seat: Seat, items: list[dict[str, Any]],
                       conv: Conversation) -> None:
         """这一轮在回答哪些人的消息（Message.reply_to）：这一轮交给它的消息（@ 它的、插件 route 分派或叫它来看的人的消息）；
-        委托交回 / 失败的那些委托记着的来源；长期目标续跑用建目标那一轮记下的；都没有、又是同一件事的接续时沿用上一轮的。
+        委托交回 / 失败的那些委托记着的来源；插件转来的 Agent 回答在回答的；长期目标续跑用建目标那一轮记下的；
+        替执行方回答问题、提议有了结果、看板上退回任务、重写被拦下的回复：那个问题 / 提议 / 任务卡 / 回复记着的；
+        都没有、又是同一件事的接续时沿用上一轮的。
         定时的轮次为空。上一轮的回答对象每一轮都重记（为空也记），定时之后的续接不会沿用更早的问题。"""
         with self._lock:
-            out = list(ctx.addressed)
-            msgs = {m.id: m for m in conv.messages}
-            for it in items:
-                if it["kind"] in ("delivered", "failed") and (t := self.store.tasks.get(it.get("task_id", ""))) is not None:
-                    out += t.reply_to
-                elif it["kind"] == "route" and (src := msgs.get(it.get("message_id", ""))) is not None \
-                        and src.role == "user":
-                    out.append(src.id)
-                elif it["kind"] == "goal" and seat.goal.get("id") == it.get("goal_id"):
-                    out += list(seat.goal.get("reply_to") or [])
+            out = list(ctx.addressed) + self._item_reply_ids(seat, items, conv)
             if not out and any(it["kind"] in self._CONTINUES for it in items):
                 out = list(seat.reply_to)
             ctx.reply_to = _dedup(out)
@@ -7118,7 +7122,7 @@ class Network:
                     asked = [i for i, m in enumerate(conv.messages[:holder.seen])
                              if m.role == "user" and h.agent_id in m.mentions]
                     holder.seen = asked[-1] if asked else holder.seen
-                holder.inbox = [{"kind": "rewrite", "sources": h.sources},
+                holder.inbox = [{"kind": "rewrite", "sources": h.sources, "reply_to": list(h.extra.get("reply_to") or [])},
                                 *(it for it in holder.inbox if it.get("kind") != "note")]  # 还没交出的笔记也不要了
             self.store.save()
             view = self.held_view(h)
@@ -11341,6 +11345,11 @@ def _clip_args(args: dict[str, Any], limit: int = 4000) -> dict[str, Any]:
     """确认卡上的参数：太长的字符串截断（原样发出的仍是完整参数）。"""
     return {str(k): (v[:limit] + f"…（共 {len(v)} 字）" if isinstance(v, str) and len(v) > limit else v)
             for k, v in list(args.items())[:50]}
+
+
+def _route_reply_to(src: Message) -> list[str]:
+    """插件接力的那条消息和哪些用户消息有关：人发的就是它自己，Agent 的回答是它在回答的那些。"""
+    return [src.id] if src.role == "user" else list(src.reply_to)
 
 
 def _merge_ids(*lists: list[str]) -> list[str]:

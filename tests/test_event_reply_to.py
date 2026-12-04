@@ -302,7 +302,8 @@ def test_run_details_follow_the_conversation_except_unconfirmed_reads(tmp_path: 
 
 
 def test_snapshot_counts_only_user_messages_routed_by_plugins(tmp_path: Path):
-    """插件 route 也会把一个 Agent 的话转给别的成员：快照里只算人发的消息（没记 from_user 的旧条目按消息查）。"""
+    """插件 route 也会把一个 Agent 的话转给别的成员：快照里只有用户消息——人发的算它自己，Agent 的回答算它在回答的那些，
+    没在回答谁的不算。排队说明（_seat_waiting）同一个口径。"""
     from matrix.models import Message
     net = Network(ScriptedRuntime(lambda call: "好"), tmp_path, seed=False)
     alice, = users(net, "alice@x.io")
@@ -312,13 +313,17 @@ def test_snapshot_counts_only_user_messages_routed_by_plugins(tmp_path: Path):
     chat = net.project_chat(g.id, actor=alice)
     human = Message(id="msg-human", role="user", text="大家看看", user_id=alice)
     robot = Message(id="msg-robot", role="agent", text="我的看法", agent_id=a.id)
-    chat.messages = [*chat.messages, human, robot]
+    reply = Message(id="msg-reply", role="agent", text="答复", agent_id=a.id, reply_to=["msg-earlier"])
+    chat.messages = [*chat.messages, human, robot, reply]
     with net._lock:
         seat = net._seat(chat, b.id)
         seat.inbox = [{"kind": "route", "message_id": "msg-robot", "from_user": False},
                       {"kind": "route", "message_id": "msg-robot"},                    # 旧条目：没有 from_user
                       {"kind": "route", "message_id": "msg-human", "from_user": True}]
         assert net._working_on(chat) == ["msg-human"]
+        seat.inbox = [*seat.inbox, {"kind": "route", "message_id": "msg-reply", "from_user": False}]
+        assert net._working_on(chat) == ["msg-human", "msg-earlier"]
+        assert net._seat_waiting(chat, b.id) == ["msg-human", "msg-earlier"]
 
 
 def test_maintainers_outside_the_conversation_get_a_trimmed_event(tmp_path: Path):
@@ -472,3 +477,37 @@ def test_later_messages_join_the_objects_they_act_on(tmp_path: Path):
     net2.wait_quiet()
     ev = next(e.data["question"] for e in net2.bus.since(seq) if e.type == "question.updated")
     assert ev["status"] == "answered" and ev["reply_to"] == [m1.id, m2.id]
+
+
+def test_every_wakeup_kind_names_the_messages_it_continues(tmp_path: Path):
+    """一轮在回答哪些消息（_reply_target）：除了定时，每一种唤醒都能对到它接着做的那件事有关的用户消息——
+    替执行方回答问题、提议有了结果、看板上退回任务卡、重写被拦下的回复、插件转来一条 Agent 的回答。"""
+    from types import SimpleNamespace as NS
+
+    from matrix.models import Message
+    net = Network(ScriptedRuntime(lambda call: "好"), tmp_path, seed=False)
+    alice, = users(net, "alice@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    dm = net.direct_chat(a.id, actor=alice)
+    with net._lock:
+        seat = net._seat(dm, a.id)
+        ans = Message(id="msg-ans", role="agent", agent_id=a.id, text="答", reply_to=["msg-u1"])
+        dm.messages.append(ans)
+        net.store.questions["q-1"] = NS(reply_to=["msg-q"])
+        net.store.proposals["p-1"] = NS(reply_to=["msg-p"])
+        net.store.requests["r-1"] = NS(message_id="msg-r", reply_to=["msg-r", "msg-r2"])
+
+    def target(*items: dict) -> list[str]:
+        ctx = NS(addressed=[], id=seat_id(dm.id, a.id), reply_to=[])
+        net._reply_target(ctx, seat, list(items), dm)
+        return ctx.reply_to
+
+    assert target({"kind": "question", "question_id": "q-1"}) == ["msg-q"]
+    assert target({"kind": "proposal", "proposal_id": "p-1"}) == ["msg-p"]
+    assert target({"kind": "request_changes", "request_id": "r-1"}) == ["msg-r", "msg-r2"]
+    assert target({"kind": "rewrite", "sources": [], "reply_to": ["msg-h"]}) == ["msg-h"]
+    assert target({"kind": "route", "message_id": "msg-ans"}) == ["msg-u1"]   # 转来的是 Agent 的回答
+    assert target({"kind": "schedule", "schedule_id": "s-1"}) == []           # 定时：和哪条用户消息都无关
+    with net._lock:
+        for d, k in ((net.store.questions, "q-1"), (net.store.proposals, "p-1"), (net.store.requests, "r-1")):
+            d.pop(k)
