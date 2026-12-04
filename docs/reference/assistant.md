@@ -49,7 +49,7 @@
 - `Routine`（旧名 `Schedule`，仍存在 `store.schedules`）：`cron`（五段，最低每分钟一次）或一次性的 `at`，加时区 `tz`（IANA 名，空 = 服务器本地时间；不指定时用这个人的时区 `User.tz`）、
   结束时间 `end_at`、推送会话 `conversation_id`（空 = 主会话；新建默认新开一个会话，标题“定时：<名字>”）、`catch_up`；`created_by` 是 `user`、`signup` 或助理。
   设计见 [docs/scheduled-tasks.md](../scheduled-tasks.md)（R1 已实现）。
-  助理用 `schedule(title, instruction, cron? | after_minutes?)` 按主人的话建，`list_schedules` / `cancel_schedule` 列出、取消；
+  Agent 用定时工具按人的话建、改、删（见下面“定时工具”）；
   人在助理对话的“助理与定时”里新建、修改（名字、指令、时间、时区、结束时间、执行的 Agent、结果放在哪个会话）、开关、删除：
   `POST /api/schedules`、`PATCH` / `DELETE /api/schedules/<id>`、`GET /api/schedules`（带 `next_run_at`、`last_run`、推送会话）、
   `GET /api/schedules/<id>/runs`（最近的执行记录）、`GET /api/schedules/preview?cron&tz`（接下来几次）。只给主人看；校验不过返回 409。
@@ -105,4 +105,29 @@
   归档旧的定时会话、换默认回答成员这些对别的对象的改动，等校验全部通过才做。创建人离开不影响。项目删除时项目定时一并删、执行记录删掉，定时会话归档留给删时的推送人。
 - **执行 Agent 的所有者**（5.3，`PUT /api/routines/{id}/agents/{agent_id}` `{participate}`）：执行者就是他的 Agent 时，拿掉 = 暂停整个定时（`agent_paused`，
   推送人恢复不了，要换执行者或等所有者放回来；放回时还有别的没修好，就照样放回、定时仍停着，暂停原因换成真正挡着的那个）；执行者是角色时只把自己的 Agent 加进 / 移出 `excluded_agents`。都在群聊记一条。
+- **“定时任务”页**（R3，侧栏“看板”下面，`#routines`，按项目筛选是 `#routines-<项目 id>`）：筛选（全部 · 我的（个人）· 推送给我的 · 唤醒我的 Agent 的 · 已暂停 · 按项目），
+  每行是名字、范围、时间与下次到点（按看的人的时区）、执行者、推送人、推送会话（推送人才是链接）、状态；能管的人有开关、“现在跑一次”、改、删，暂停的带修复按钮（换执行者 / 选推送人 / 选会话）。
+  点一行看详情：完整指令、执行者（执行 Agent 的所有者在这里拿掉、放回自己的 Agent）、最近 20 条执行记录（各 Agent 的结果、用了多久、跳到那一轮）。
+  新建 / 修改是同一个表单（“助理与定时”的“新建定时”打开它、范围预选个人）：范围、名字、指令、时间（常见写法或 cron，下面预览接下来 3 次）、时区、结束时间；
+  个人定时选自己的 Agent 与私聊会话；项目定时的执行者分“成员 / 角色”（别人的 Agent 标出所有者，角色写出现在的成员与每次叫几个）、推送人（全体参与者或勾选）、
+  推送会话（新开定时会话、群聊、自己的项目会话）。空状态有两个示例按钮。项目群聊的成员栏下有“定时任务（n）”（`project_view` 的 `routine_count`）。
+  快照里的项目带 `participant_emails`（参与者彼此看得到），群聊里的定时消息据此写出推送人。
 - **事件**：项目定时变了发 `routine.updated`（`{routine_id, project_id}`，按看的人现算 `routine`；删了是 `{routine_id, deleted, users}`），个人定时仍发 `schedule.updated`。
+
+## 定时工具：Agent 按人的话建、改、删定时（R4，第 10 节）
+
+- 工具在每个席位都有（助理对话、私聊、群聊、项目会话、定时会话；委托任务里没有）：`schedule`、`list_schedules`、`update_schedule`、`cancel_schedule`、`wake_me`（`ROUTINE_TOOLS`）。
+- **下发人**（`_round_issuer`）：这一轮送达、交代给它的人的消息里最后一条的作者。插件的触发代表启用人发的消息（`Message.triggered`）、定时到点的轮次都没有下发人：
+  这样的轮次只能 `list_schedules` 与 `wake_me`，建、改、删被拒，定时不会自己生出新的定时。IM 里发来的、主人确认过的草稿都算人说的。
+- **建**：记在下发人名下（`owner_id`），`created_by` 是建它的 Agent（列表里写“W 按 bob 的话建的”，群聊事件“bob 让 W 新建了定时任务…”），权限按下发人在第 6 节的权限，校验和界面上建的一样。
+  项目里的会话建的是这个项目的项目定时（写别的项目被拒）：`agent`（成员名，默认自己）与 `role` 二选一，`recipients` 是 `all`（默认）或邮箱，
+  `conversation` 是 `new`（默认）、`chat` 或 `here`（就在这个会话；项目会话里没写推送人时推送人就是会话的主人）。
+  私聊里建的是个人定时：只能唤醒下发人自己的 Agent（默认就是这一轮的），`conversation` 默认 `here`（不是下发人和执行 Agent 的私聊时另开一个）；
+  助理对话里写 `project` 可以在主人参与的项目里建项目定时，别的私聊不行。时间是 `cron`、`at`（`2026-12-05 09:00`，按时区）、`after_minutes` 三选一；`tz` 不写用下发人的时区。
+  返回里带定时 id、下次到点、推送给谁、推送会话；工具说明要求建之前向人复述、没拿到 id 不要答应。
+- **碰得到哪些**（`_tool_reach`，不变量 22）：项目里只有这个项目的定时；助理对话里是主人的个人定时与他参与的项目的；别的私聊只有个人定时。`list_schedules` 按下发人能看到的列，
+  没有下发人时按助理对话的主人或 Agent 的所有者。
+- **`wake_me(after_minutes | at, note)`**：不需要下发人。建一个一次性的个人定时（`Routine.wake`），记在 Agent 的所有者名下，推送会话是现在这个会话；
+  到点往同一个席位投一条、提示词带 `note`，那一轮没有下发人。同一个会话里最多 3 个没到点的；只在所有者看得到的会话里能用（别人的项目会话、公共 Agent 给别人服务的私聊不行）。
+  所有者在定时列表里看得到、删得了。
+

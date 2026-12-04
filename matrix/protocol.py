@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from .models import (AGENT_HOME as HOME, ARCHIVE_TOOLS, CHAT_TOOLS, ATTACHMENTS, AUTHORITIES, CONNECTOR_PREFIX, DECISIONS_PUSHED,
                      FILE_TOOLS, HOME_TOOLS, MCP_PREFIX, NOTE_TOOLS, PLUGIN_MOUNT, PLUGIN_TOOLS, PROJECT_FILES, RELEASES, SKILLS, ABILITY_TOOLS,
-                     REQUEST_TOOLS, SESSION_TOOLS, AgentNode, Conversation, Decision, KnowledgeItem, Message, Project,
+                     REQUEST_TOOLS, ROUTINE_TOOLS, SESSION_TOOLS, AgentNode, Conversation, Decision, KnowledgeItem, Message, Project,
                      Proposal, Question, Task, UserRequest, attachment_rel)
 from .workdir import DELIVERIES as DELIVERIES_DIR
 
@@ -176,12 +176,22 @@ TOOL_GUIDE: dict[str, str] = {
     "read_request": "读项目里一个用户任务的详情（request_id）：原始要求、状态、交付说明、为它发起的委托与结果。",
     "draft_message": ("替所有者起草一条发进某个项目群聊的消息（project：项目名，text：消息全文，要 @ 谁就写 @名字）。"
                       "不会直接发出：所有者在确认卡上确认（可以改）后，以所有者的名义发出。"),
-    "schedule": ("按所有者的话建一个定时（title：叫什么，instruction：到点时要你做什么，写成交给你自己的话；"
-                 "cron：重复的，五段，按所有者的时区，如工作日 9 点是 0 9 * * 1-5，最快每分钟一次；after_minutes：一次性的，过多少分钟，至少 1；"
-                 "tz：可选，所有者明确说了别的时区时写 IANA 时区名）。"
-                 "到点时网络在这里唤醒你。所有者没要求就不要建。"),
-    "list_schedules": "列出所有者的定时（id、什么时候、唤醒谁、做什么、是否启用）。",
-    "cancel_schedule": "按所有者的话取消一个定时（schedule_id）。",
+    "schedule": ("按人的话建一个定时任务，到点时网络让执行者跑一轮、把结果推给推送人。title：叫什么；instruction：到点时要执行者做什么，"
+                 "写成交给它的话；时间三选一——cron：重复的，五段（分 时 日 月 周），按交代的人的时区，如工作日 9 点是 0 9 * * 1-5，最快每分钟一次；"
+                 "at：一次性的，如 2026-12-05 09:00；after_minutes：一次性的，过多少分钟。tz（IANA 时区名，人明确说了别的时区才写）、"
+                 "end_at（结束时间，写法同 at）可选。在项目里建的是项目定时：agent（项目里的一个成员，默认你自己）与 role（一个角色，"
+                 "到点叫角色当时的成员）二选一；recipients：all（默认，全体参与者）或参与者的邮箱，逗号分隔；"
+                 "conversation：new（默认，新开一个只给推送人看的定时会话）、chat（项目群聊）或 here（就是现在这个会话）。"
+                 "私聊中建的是个人定时：只唤醒交代的人自己的 Agent（agent 写名字，默认你自己）、只推给他，conversation 默认 here，"
+                 "也可以 new。助理对话里可以写 project（项目名）在那个项目里建项目定时。"),
+    "list_schedules": ("列出这一轮交代的人能看到的定时（项目里只列这个项目的；助理对话里是他的个人定时与他参与的项目的，"
+                       "project 可以只看一个项目）：id、什么时候、执行者、推送人、推送会话、是否启用。"),
+    "update_schedule": ("按人的话改一个定时（schedule_id，其余同 schedule，只写要改的；enabled：true / false 开关；"
+                        "end_at 写 none 去掉结束时间；conversation 多一个 keep）。项目定时只有推送人与主持人能改。"),
+    "cancel_schedule": "按人的话删掉一个定时（schedule_id）。项目定时只有推送人与主持人能删。",
+    "wake_me": ("过一会儿回来接着看（after_minutes：过多少分钟；或 at：到点时间，写法同 schedule；note：到时候要做什么，写给你自己）："
+                "到点时网络在这个会话里唤醒你，带上 note。不需要人交代，同一个会话里最多 3 个没到点的；叫醒的那一轮没有人交代，"
+                "只能把结果回复在这里。"),
     "open_request": "人交代给你一件有交付目标的事时，先登记为任务（title、expected_outcome），它会出现在下发人的看板上。",
     "accept_request": "仅当下发的人在本轮实际送达、@ 你的消息中明确验收你已交付的任务时，按其指示验收（request_id）。不能自行验收、退回或取消。",
     "deliver_request": "任务做完后交付（request_id、summary：交付了什么、在哪里），由下发的人验收。",
@@ -210,7 +220,7 @@ def _network_tools(project: Project, can_delegate: bool, plugins: bool = False, 
         "", f"## 协作：你所在的项目「{project.name}」",
         *(f"- `{MCP_PREFIX}{name}`：{text}" for name, text in TOOL_GUIDE.items()
           if name not in ARCHIVE_TOOLS + REQUEST_TOOLS + SESSION_TOOLS + ABILITY_TOOLS + PLUGIN_TOOLS + HOME_TOOLS + NOTE_TOOLS
-          + CHAT_TOOLS + FILE_TOOLS),
+          + CHAT_TOOLS + FILE_TOOLS + ROUTINE_TOOLS),
         *joint,
         "",
         "委托是异步的：",
@@ -274,6 +284,21 @@ def format_subscriptions(items: list[dict]) -> tuple[str, str]:
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(it["snapshot_at"])) if it.get("snapshot_at") else "未知时间"
             lines.append(f"{head}，快照于 {when}：只读文件在 `./{RELEASES}/{it['name']}/`（{'、'.join(it['files'])}）。")
     return "\n".join(lines), key
+
+
+def _routines(project: bool, home: bool) -> list[str]:
+    where = ("你在项目里：建的是这个项目的定时；推送人、执行者按项目的成员与参与者来。" if project else
+             "这是私聊：建的是交代的人的个人定时，只唤醒他自己的 Agent、只推给他；写 project 可以在他参与的项目里建项目定时。"
+             if home else "这是私聊：建的是交代的人的个人定时，只唤醒他自己的 Agent、只推给他。")
+    return [
+        "", "## 定时任务",
+        *(f"- `{MCP_PREFIX}{name}`：{TOOL_GUIDE[name]}" for name in ROUTINE_TOOLS),
+        f"- {where}",
+        "- 建、改、删定时只在这一轮有人交代给你时能用，记在交代的人名下、按他的权限；定时到点、插件叫来的轮次没有人交代，"
+        "只能 list_schedules 与 wake_me。人没要求就不要建。",
+        "- 建之前先向人复述一遍：做什么、什么时间（哪个时区）、推送给谁、结果在哪个会话。工具返回里有定时 id 才是建成了；"
+        "没拿到 id 就是没建成，不要在回复里答应。",
+    ]
 
 
 def _requests() -> list[str]:
@@ -460,9 +485,10 @@ def build_seat_prompt(agent: AgentNode, conv: Conversation, project: Project | N
     if assistant_home:
         parts += ["", "## 读各个项目（只读，按你的所有者能看到的范围）",
                   *(f"- `{MCP_PREFIX}{name}`：{TOOL_GUIDE[name]}" for name in SESSION_TOOLS),
-                  "", "## 起草与定时",
+                  "", "## 起草",
                   *(f"- `{MCP_PREFIX}{name}`：{TOOL_GUIDE[name]}" for name in HOME_TOOLS)]
     parts += _requests()
+    parts += _routines(project is not None, assistant_home)
     parts += ["", "## 给人发文件", *(f"- `{MCP_PREFIX}{name}`：{TOOL_GUIDE[name]}" for name in CHAT_TOOLS),
               f"- 只能发当前工作目录里你自己写出来的文件（`{PROJECT_FILES}/`、`{HOME}/`、`{SKILLS}/` 等只读挂载不能发）。"]
     parts += _abilities()

@@ -1098,3 +1098,28 @@ dialog.preview.sched-dlg .preview-card { width: auto; overflow-y: auto; }
 .msg.event.routine .body { color: var(--text); white-space: pre-wrap; margin-top: 4px; }
 .msg.event.routine .tag { margin-left: 4px; }
 .dot-live.unread { background: var(--accent); animation: none; }
+/* 侧栏的“定时任务”（docs/scheduled-tasks.md 9.1）：筛选、列表、详情 */
+.routine-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.routine-filter select { width: auto; min-width: 160px; }
+.chip { font-size: var(--fs-md); padding: 4px 12px; border-radius: var(--radius-pill); border: 1px solid var(--border);
+  background: var(--surface); color: var(--text-2); }
+.chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.routine-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.routine-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding: 12px 16px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.routine-row.sel { border-color: var(--accent); }
+.routine-main { all: unset; cursor: pointer; display: flex; flex-direction: column; gap: 2px; min-width: 0; grid-row: span 2; }
+.routine-main:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: var(--radius-xs); }
+.routine-row .n { font-weight: 500; }
+.routine-row .s { color: var(--muted); font-size: var(--fs-sm); }
+.routine-where { justify-self: end; }
+.routine-ops { display: flex; align-items: center; gap: 8px; justify-self: end; flex-wrap: wrap; }
+.routine-ops .icon svg { width: 14px; height: 14px; }
+.routine-row .warn, #routine-detail .warn { color: var(--human); }
+.routine-empty { padding: 32px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: var(--radius); }
+.routine-empty .actions { justify-content: center; flex-wrap: wrap; }
+#routine-detail dd.pre { white-space: pre-wrap; }
+.sched-form .se-people { margin-top: 8px; max-height: 180px; overflow: auto; }
+.sched-form .se-people[hidden], .sched-form [data-scope][hidden] { display: none; }
+@media (max-width: 720px) { .routine-row { grid-template-columns: 1fr; } .routine-main { grid-row: auto; }
+  .routine-where, .routine-ops { justify-self: start; } }

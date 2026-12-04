@@ -21,6 +21,14 @@ LIST_TOOLS = "__list_tools__"  # 同 models.LIST_TOOLS（本文件只依赖标�
 # 回调的是本机网络（云侧服务或端侧连接器的本机桥）：不走系统 / 环境里配置的代理
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
+_WHEN = {  # 定时工具的时间字段
+    "cron": {"type": "string", "description": "重复的：五段 cron（分 时 日 月 周，按交代的人的时区），如 0 9 * * 1-5；最快每分钟一次"},
+    "at": {"type": "string", "description": "一次性的：到点时间，如 2026-12-05 09:00（按时区）"},
+    "after_minutes": {"type": "string", "description": "一次性的：过多少分钟（至少 1）"},
+    "tz": {"type": "string", "description": "可选：IANA 时区名（如 Asia/Shanghai）；不写用交代的人的时区"},
+    "end_at": {"type": "string", "description": "可选：结束时间，写法同 at；改的时候写 none 去掉"},
+}
+
 TOOLS = [
     {
         "name": "list_members",
@@ -420,17 +428,22 @@ TOOLS = [
             "additionalProperties": False,
         },
     },
+    # ---- 定时任务（docs/scheduled-tasks.md 第 10 节）：席位都有；建、改、删要这一轮有人交代 ----
     {
         "name": "schedule",
-        "description": "按所有者的话建一个定时：到点时网络在你们的私聊里唤醒你。cron 与 after_minutes 二选一。",
+        "description": ("按人的话建一个定时任务：到点时执行者在推送会话里跑一轮，结果推给推送人。cron、at、after_minutes 三选一。"
+                        "返回里有定时 id 才是建成了。"),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "title": {"type": "string", "description": "定时叫什么（如：早报）"},
-                "instruction": {"type": "string", "description": "到点时要你做什么，写成交给你自己的话"},
-                "cron": {"type": "string", "description": "重复的：五段 cron（分 时 日 月 周，按所有者的时区），如 0 9 * * 1-5；最快每分钟一次"},
-                "after_minutes": {"type": "string", "description": "一次性的：过多少分钟（至少 1）"},
-                "tz": {"type": "string", "description": "可选：IANA 时区名（如 Asia/Shanghai）；不写用所有者的时区"},
+                "title": {"type": "string", "description": "定时叫什么（如：周报）"},
+                "instruction": {"type": "string", "description": "到点时要执行者做什么，写成交给它的话"},
+                **_WHEN,
+                "project": {"type": "string", "description": "可选，只在助理对话里：项目名（在那个项目里建项目定时）"},
+                "agent": {"type": "string", "description": "可选：执行的 Agent 名（项目定时是项目成员，个人定时是交代的人自己的 Agent）；默认你自己"},
+                "role": {"type": "string", "description": "可选，只有项目定时：执行的角色名（到点叫角色当时的成员），与 agent 二选一"},
+                "recipients": {"type": "string", "description": "可选，只有项目定时：all（默认，全体参与者）或参与者的邮箱，逗号分隔"},
+                "conversation": {"type": "string", "description": "可选：推送会话 new（新开）| chat（项目群聊）| here（现在这个会话）"},
             },
             "required": ["title", "instruction"],
             "additionalProperties": False,
@@ -438,16 +451,54 @@ TOOLS = [
     },
     {
         "name": "list_schedules",
-        "description": "列出所有者的定时。",
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "description": "列出这一轮交代的人能看到的定时（项目里只列这个项目的）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"project": {"type": "string", "description": "可选，只在助理对话里：只看这个项目的"}},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "update_schedule",
+        "description": "按人的话改一个定时：只写要改的字段。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "schedule_id": {"type": "string", "description": "定时 id（sched-…）"},
+                "title": {"type": "string", "description": "新名字"},
+                "instruction": {"type": "string", "description": "新指令"},
+                **_WHEN,
+                "agent": {"type": "string", "description": "换执行的 Agent（名字）"},
+                "role": {"type": "string", "description": "换成执行的角色（名字），只有项目定时"},
+                "recipients": {"type": "string", "description": "all 或参与者的邮箱，逗号分隔，只有项目定时"},
+                "conversation": {"type": "string", "description": "new | chat | here | keep"},
+                "enabled": {"type": "string", "description": "true 打开 / false 停用"},
+            },
+            "required": ["schedule_id"],
+            "additionalProperties": False,
+        },
     },
     {
         "name": "cancel_schedule",
-        "description": "按所有者的话取消一个定时。",
+        "description": "按人的话删掉一个定时。",
         "inputSchema": {
             "type": "object",
             "properties": {"schedule_id": {"type": "string", "description": "定时 id（sched-…）"}},
             "required": ["schedule_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "wake_me",
+        "description": "过一会儿在这个会话里叫醒你自己接着做（after_minutes 与 at 二选一）。不需要人交代。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "after_minutes": {"type": "string", "description": "过多少分钟（至少 1）"},
+                "at": {"type": "string", "description": "到点时间，如 2026-12-05 09:00（按你所有者的时区）"},
+                "note": {"type": "string", "description": "到时候要做什么，写给你自己"},
+            },
+            "required": ["note"],
             "additionalProperties": False,
         },
     },

@@ -1,0 +1,212 @@
+"""定时任务 R4（docs/scheduled-tasks.md 第 10 节）：Agent 的定时工具——schedule 能建项目定时、update_schedule、
+cancel_schedule、list_schedules、wake_me；建、改、删只在有下发人的轮次，按下发人的权限（不变量 29）。"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Any
+
+from matrix import auth
+from matrix.engine import Network
+from matrix.runtime import ScriptCall, ScriptedRuntime
+
+MONDAY_9 = time.mktime((2026, 10, 26, 9, 0, 0, 0, 0, -1))
+
+
+class Bot:
+    """按这一轮 @ 它的人最后一句话调工具；到点的一轮按 on_fire 调工具。results 记下工具的返回。"""
+
+    def __init__(self) -> None:
+        self.results: list[str] = []
+        self.prompts: list[str] = []
+        self.plans: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+        self.on_fire: list[tuple[str, dict[str, Any]]] = []
+
+    def __call__(self, call: ScriptCall) -> str:
+        self.prompts.append(call.prompt)
+        if "到点了" in call.prompt:
+            for name, args in self.on_fire:
+                self.results.append(call.tool(name, **args))
+            return "看过了"
+        said = [line.split("：", 1)[1].strip() for line in call.prompt.splitlines() if "（@ 你）：" in line]
+        for text in said[-1:]:
+            for key, steps in self.plans.items():
+                if key in text:
+                    for name, args in steps:
+                        self.results.append(call.tool(name, **args))
+        return "好的"
+
+
+def users(net: Network, *emails: str) -> list[str]:
+    return [auth.register(net.store, e, "password-123")[0].id for e in emails]
+
+
+def shared(tmp_path: Path):
+    """alice 主持的项目 P：alice 的 W、bob 的 B 是成员，carol 也是参与者。角色 dev（研发）= W、B。"""
+    bot = Bot()
+    net = Network(ScriptedRuntime(bot), tmp_path, seed=False)
+    alice, bob, carol = users(net, "alice@x.io", "bob@x.io", "carol@x.io")
+    w = net.create_agent("W", "写周报", [], [], actor=alice)
+    b = net.create_agent("B", "后端", [], [], actor=bob)
+    g = net.create_project("P", "", [w.id], actor=alice)
+    for who, email in ((bob, "bob@x.io"), (carol, "carol@x.io")):
+        net.invite(g.id, email, actor=alice)
+        net.respond_invitation(g.id, True, actor=who)
+    net.add_member(g.id, b.id, actor=bob)
+    net.set_project_roles(g.id, {"dev": {"name": "研发", "members": [w.id, b.id]}}, actor=alice)
+    for s in list(net.store.schedules.values()):
+        s.enabled = False
+    return net, bot, g, (alice, bob, carol), (w, b)
+
+
+def say(net: Network, conv_id: str, text: str, actor: str) -> None:
+    net.send_message(conv_id, text, actor=actor, background=False)
+
+
+def test_agent_builds_a_project_routine_for_whoever_asked(tmp_path: Path):
+    """群聊里 bob 让 W 建一个按角色叫人、推给两个人的周报：记在 bob 名下（创建人是下发人），建的 Agent 记下来；
+    返回里有 id；群聊里留一条“bob 让 W 新建了”；list_schedules 列得出。到点的那一轮没有下发人：建、改、删都被拒，
+    list_schedules 照常。"""
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    chat = net._project_chat(g)
+    bot.plans = {"周报": [("schedule", {"title": "周报", "instruction": "汇总本周进展", "cron": "0 9 * * 1",
+                                        "role": "研发", "recipients": "alice@x.io, bob@x.io"})],
+                 "看看": [("list_schedules", {})]}
+    say(net, chat.id, "@W 每周一 9 点出周报", bob)
+    assert bot.results[-1].startswith("已新建定时 sched-"), bot.results[-1]
+    s = next(x for x in net.store.schedules.values() if x.scope == "project")
+    assert s.owner_id == bob and s.created_by == w.id and s.role == "dev" and s.recipients == [alice, bob]
+    assert s.id in bot.results[-1] and "推送给 alice@x.io、bob@x.io" in bot.results[-1]
+    conv = net.store.conversations[s.conversation_id]
+    assert conv.kind == "routine" and not net.can_see_conv(conv, carol)
+    assert any(m.role == "event" and "bob@x.io 让 W 新建了定时任务「周报」" in m.text for m in chat.messages)
+    assert net.routine(s.id, bob)["by"] == "W 按 bob@x.io 的话建的"
+    say(net, chat.id, "@W 看看定时", carol)
+    assert s.id in bot.results[-1] and "角色「研发」" in bot.results[-1]
+
+    bot.on_fire = [("schedule", {"title": "再来", "instruction": "x", "after_minutes": "5"}),
+                   ("update_schedule", {"schedule_id": s.id, "title": "改名"}),
+                   ("cancel_schedule", {"schedule_id": s.id}),
+                   ("list_schedules", {})]
+    bot.results.clear()
+    assert net.run_schedules(MONDAY_9) == 1
+    net.wait_quiet()
+    refused = [r for r in bot.results if "这一轮没有人交代给你" in r]
+    assert len(refused) == 6  # W、B 各三次
+    assert sum(s.id in r for r in bot.results) == 2  # 两个都列得出
+    assert s.title == "周报" and list(net.store.schedules) == [s.id]
+
+
+def test_tool_permissions_follow_the_requester(tmp_path: Path):
+    """改、删按下发人在第 6 节的权限：carol 不是推送人也不是主持人，让 W 改、删都被拒；bob 是推送人，能改能删。"""
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    chat = net._project_chat(g)
+    v = net.create_routine(bob, "周报", "汇总", project_id=g.id, cron="0 9 * * 1", agent_id="W", recipients=["bob@x.io"])
+    bot.plans = {"改": [("update_schedule", {"schedule_id": v["id"], "cron": "0 10 * * 1", "recipients": "all"})],
+                 "删": [("cancel_schedule", {"schedule_id": v["id"]})]}
+    say(net, chat.id, "@W 改一下", carol)
+    assert "只有推送人和主持人能改" in bot.results[-1]
+    say(net, chat.id, "@W 删了吧", carol)
+    assert "只有推送人和主持人能改" in bot.results[-1] and v["id"] in net.store.schedules
+    say(net, chat.id, "@W 改一下", bob)
+    s = net.store.schedules[v["id"]]
+    assert bot.results[-1].startswith("已改好定时") and s.cron == "0 10 * * 1" and s.recipients is None
+    say(net, chat.id, "@W 删了吧", bob)
+    assert bot.results[-1] == "已删掉定时「周报」。" and v["id"] not in net.store.schedules
+
+
+def test_tools_only_reach_routines_of_where_they_are(tmp_path: Path):
+    """不变量 22：私聊里只碰得到个人定时，项目里只碰得到这个项目的；在私聊里建的是个人定时，推送会话默认就是这个私聊，
+    不能选角色、推给别人。"""
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    v = net.create_routine(alice, "周报", "汇总", project_id=g.id, cron="0 9 * * 1", agent_id="W")
+    x = net.create_agent("X", "杂事", [], [], actor=alice)  # W 是 alice 的助理（第一个 Agent）：和 X 的私聊不是助理对话
+    dm = net.direct_chat(x.id, actor=alice)
+    bot.plans = {"看看": [("list_schedules", {})],
+                 "改": [("update_schedule", {"schedule_id": v["id"], "title": "x"})],
+                 "提醒": [("schedule", {"title": "提醒", "instruction": "提醒我交周报", "at": "2030-01-01 09:00"})],
+                 "角色": [("schedule", {"title": "x", "instruction": "x", "cron": "0 9 * * *", "role": "研发"})],
+                 "项目": [("schedule", {"title": "x", "instruction": "x", "cron": "0 9 * * *", "project": "P"})]}
+    say(net, dm.id, "看看定时", alice)
+    assert v["id"] not in bot.results[-1]
+    say(net, dm.id, "改一下", alice)
+    assert "这里没有定时" in bot.results[-1]
+    say(net, dm.id, "提醒我", alice)
+    s = next(x for x in net.store.schedules.values() if x.title == "提醒")
+    assert s.scope == "personal" and s.owner_id == alice and s.agent_id == x.id and s.conversation_id == ""  # 私聊主会话
+    assert s.at == time.mktime((2030, 1, 1, 9, 0, 0, 0, 0, -1)) and s.created_by == x.id
+    assert any(m.role == "event" and "新建了定时「提醒」" in m.text for m in dm.messages)
+    say(net, dm.id, "按角色", alice)
+    assert "个人定时没有角色" in bot.results[-1]
+    say(net, dm.id, "建到项目里", alice)
+    assert "这里是私聊" in bot.results[-1]
+
+
+def test_assistant_can_build_a_project_routine_from_home(tmp_path: Path):
+    """助理对话里写 project 是主人参与的那个项目的项目定时：执行者默认是助理自己（它在项目里），也可以写项目里别人的 Agent；
+    写主人没参与的项目被拒。"""
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    home = net.home_of(alice)  # W 是 alice 的助理
+    bot.plans = {"周报": [("schedule", {"title": "周报", "instruction": "汇总", "cron": "0 9 * * 1", "project": "P"}),
+                          ("schedule", {"title": "接口", "instruction": "看接口", "cron": "0 9 * * 1", "project": "P",
+                                        "agent": "B", "conversation": "chat"}),
+                          ("schedule", {"title": "x", "instruction": "x", "cron": "0 9 * * 1", "project": "Q"})]}
+    say(net, home.id, "在 P 里出周报", alice)
+    assert bot.results[-3].startswith("已新建定时") and bot.results[-2].startswith("已新建定时")
+    assert "没有参与项目 'Q'" in bot.results[-1]
+    mine = {x.title: x for x in net.store.schedules.values() if x.scope == "project"}
+    assert mine["周报"].agent_id == w.id and net.store.conversations[mine["周报"].conversation_id].kind == "routine"
+    assert mine["接口"].agent_id == b.id and mine["接口"].conversation_id == net._project_chat(g).id
+    assert any(m.role == "event" and "新建了定时「周报」" in m.text for m in home.messages)
+
+
+def test_triggered_messages_have_no_requester(tmp_path: Path):
+    """插件的触发代表启用人发的消息叫来的一轮没有下发人：不能建定时。"""
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    chat = net._project_chat(g)
+    bot.plans = {"周报": [("schedule", {"title": "周报", "instruction": "x", "cron": "0 9 * * 1"})]}
+    net.send_message(chat.id, "@W 出周报", actor=alice, via="CRM", triggered=True, background=False)
+    assert "这一轮没有人交代给你" in bot.results[-1]
+    assert not any(x.scope == "project" for x in net.store.schedules.values())
+
+
+def test_wake_me_comes_back_to_the_same_seat(tmp_path: Path):
+    """wake_me 不需要下发人：到点往同一个席位投一条、带上 note，那一轮没有下发人；同一个会话最多 3 个没到点的；
+    别人的项目会话里（它的所有者看不到）不能用。"""
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    chat = net._project_chat(g)
+    bot.plans = {"等等": [("wake_me", {"after_minutes": "5", "note": "看看构建结果"})] * 4}
+    say(net, chat.id, "@W 等等再看", bob)
+    assert bot.results[0].startswith("好的") and "最多" not in bot.results[0]
+    assert "已经有 3 个还没到点的叫醒" in bot.results[-1]
+    wakes = [x for x in net.store.schedules.values() if x.wake]
+    assert len(wakes) == 3 and all(x.owner_id == alice and x.conversation_id == chat.id for x in wakes)
+    assert any(x["id"] == wakes[0].id for x in net.schedules(alice))  # 所有者在定时列表里看得到、删得了
+    for x in wakes[1:]:
+        net.delete_schedule(x.id, actor=alice)
+    bot.on_fire = [("schedule", {"title": "x", "instruction": "x", "after_minutes": "5"})]
+    bot.prompts.clear()
+    assert net.run_schedules((wakes[0].at or 0) + 1) == 1
+    net.wait_quiet()
+    assert any("看看构建结果" in p for p in bot.prompts) and "这一轮没有人交代给你" in bot.results[-1]
+    assert chat.messages[-1].role == "agent" and chat.messages[-1].agent_id == w.id
+    assert not wakes[0].enabled  # 一次性的，到过点就停
+
+    sess = net.create_session(g.id, actor=bob, agent=b.id)
+    bot.results.clear()
+    say(net, sess.id, "@W 等等再看", bob)
+    assert bot.results and all("所有者看不到" in r for r in bot.results)
+
+
+def test_routines_page_entry_points(tmp_path: Path):
+    """R3：侧栏顺序是 助理 · 看板 · 定时任务 · 项目 · 模板 · Agent；项目带定时任务的个数（项目页入口）与参与者邮箱（定时消息写出推送人）。"""
+    import re
+    html = (Path(__file__).parent.parent / "matrix" / "static" / "index.html").read_text(encoding="utf-8")
+    nav = html[html.index("<nav"):html.index("</nav>")]
+    assert re.findall(r'data-view="(\w+)"', nav)[:6] == ["home", "board", "routines", "projects", "blueprints", "agents"]
+    assert 'id="view-routines"' in html
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    net.create_routine(bob, "周报", "汇总", project_id=g.id, cron="0 9 * * 1", role="研发")
+    view = next(p for p in net.snapshot(carol)["projects"] if p["id"] == g.id)
+    assert view["routine_count"] == 1 and view["participant_emails"][bob] == "bob@x.io"

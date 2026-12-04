@@ -141,7 +141,10 @@ CHAT_TOOLS = ("send_file",)
 # 读项目现状的工具：项目会话里的助理（读这个项目）与助理对话（读主人参与的任一项目）有，按主人的可见性过滤。
 SESSION_TOOLS = ("read_chat", "read_request")
 # 助理对话工具：只有助理对话（人和自己助理的私聊）里有：起草要以主人名义发进项目群聊的消息、主人的定时（不变量 21）。
-HOME_TOOLS = ("draft_message", "schedule", "list_schedules", "cancel_schedule")
+HOME_TOOLS = ("draft_message",)
+# 定时工具（docs/scheduled-tasks.md 第 10 节）：席位都有。建、改、删只在这一轮有下发人（有人交代）时能用，按下发人的权限；
+# 没有下发人的轮次（定时到点、插件触发叫来的）只能 list_schedules 与 wake_me，定时不会自己生出新的定时（不变量 29）
+ROUTINE_TOOLS = ("schedule", "list_schedules", "update_schedule", "cancel_schedule", "wake_me")
 # 插件记录工具：项目里装了把它们开给 Agent 的插件时才有（档案类工具，不需要 delegate）
 PLUGIN_TOOLS = ("plugin_records", "plugin_write")
 # 插件服务的工具按原名 <插件>__<工具> 出现在网络工具里（docs/plugin-hooks.md）：网络工具的 MCP 服务在 tools/list 时
@@ -393,6 +396,7 @@ class Message:
     private_to: list[str] = field(default_factory=list)  # steps / wake 只给这些用户看（Agent 的所有者）
     attachments: list[dict[str, Any]] = field(default_factory=list)  # user：附件 {sha, name, size, mime}，文件在对话的附件区
     via: str | None = None               # user：经哪个插件发的（插件页面经确认发出，或插件的触发代表启用它的人发出）、哪个助理起草的
+    triggered: bool = False              # user：插件的触发代表启用它的人发出的（不是人这一刻说的）：叫来的那一轮没有建定时的下发人
     draft_id: str | None = None          # event：助理对话里起草的一条消息（前端渲染成确认卡）
     held_id: str | None = None           # event：一条等所有者确认的输出（所有者看到确认卡，别人只看到“等确认”）
     stream_id: str | None = None         # agent：这条回复逐字输出时的 id（message.delta 的 stream_id），没有逐字输出时为 None
@@ -804,6 +808,7 @@ class Routine:
     failures: int = 0                    # 连续失败（没送达、那一轮出错）的次数，到 3 次自动停用
     error: str = ""
     revision: int = 1                    # 改指令、时间、执行 Agent、推送会话都 +1
+    wake: bool = False                   # Agent 用 wake_me 给自己定的叫醒：一次性、个人定时，推送会话是它当时所在的会话（第 10 节）
     created_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:
