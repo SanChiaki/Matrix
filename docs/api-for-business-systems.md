@@ -1028,13 +1028,14 @@ Agent 运行中向人提了问题（提问对象，`status=pending`）时，它�
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `since` | integer | 否（`0`：从服务还留着的最早一条补起） | 从这个序号之后开始推。只想要新的，取 `GET /api/network`、`GET /api/conversations/{conv_id}` 或发消息返回的 `seq`；断线重连时填最后收到的那条**正式事件**的 `seq` |
-| `conversation` | string，可以给多个，最多 20 | 否（不给 = 这个用户的全部事件） | 只推这些会话的事件：消息、会话状态、会话里 Agent 的过程与逐字输出、这些会话发出的委托与提问（都只推这个用户本来就看得到的）。有一个看不到就 404 |
+| `since` | integer | 否（`0`：从服务还留着的最早一条补起） | 从这个序号之后开始推。只想要新的，取 `GET /api/network`、`GET /api/conversations/{conv_id}` 或发消息返回的 `seq`；断线重连时填最后收到的那条**正式事件**的 `seq`。负数按 `0`；比服务端当前的最大序号还大时也按 `0`（见“续接”） |
+| `conversation` | string，可以给多个，最多 20 | 否（不给 = 这个用户的全部事件） | 只推属于这些会话的事件（哪些算“属于”见“过滤”），都只推这个用户本来就看得到的。有一个看不到就 404 |
 | `until` | `idle` | 否 | 只能和**一个** `conversation` 一起用：这个会话做完（回到 `idle`）或被删时，服务端推完那条就关流 |
 
-**请求头**：认标准的 `Last-Event-ID`（断线重连时浏览器自动带上），有它时优先于 `since`。
+**请求头**：认标准的 `Last-Event-ID`（断线重连时浏览器自动带上），有它时优先于 `since`；只认纯数字，别的写法（空、负数、带字母）忽略，退回 `since`。
 
-**返回** 200：流的第一行是 `retry: 2000`（断线后 2 秒重连），之后事件一条一条到。事件分两种：
+**返回** 200，`Content-Type: text/event-stream`，另带 `Cache-Control: no-cache`、`X-Accel-Buffering: no`（让 nginx 之类的反向代理不缓冲）。
+流的第一行是 `retry: 2000`（断线后 2 秒重连），之后事件一条一条到。事件分两种：
 
 | | 正式事件 | 临时事件 |
 |---|---|---|
@@ -1048,7 +1049,7 @@ Agent 运行中向人提了问题（提问对象，`status=pending`）时，它�
 retry: 2000
 
 id: 1061
-data: {"seq": 1061, "type": "conversation.updated", "ts": 1795678002.2, "data": {"conversation": {"id": "conv-fdfe42ba", "status": "thinking", ...}}}
+data: {"seq": 1061, "type": "conversation.updated", "ts": 1795678002.2, "data": {"reply_to": ["msg-0b850190"], "conversation": {"id": "conv-fdfe42ba", "status": "thinking", ...}}}
 
 data: {"seq": null, "type": "message.delta", "ts": 1795678004.1, "data": {"conversation_id": "conv-fdfe42ba", "stream_id": "st-7c1a90e2", "offset": 0, "text": "打车费凭", ...}}
 
@@ -1074,12 +1075,22 @@ data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conve
 - 续接点只记**正式事件**的 `seq`：遇到 `seq` 为 `null` 的事件跳过，不要把它记成最后收到的序号（否则下次重连会带上空的 `since`）。浏览器的 `EventSource` 自己处理：临时事件没有 `id:` 行，`Last-Event-ID` 保持上一条正式事件的。
 - 为什么临时事件没有序号：逐字输出一秒十几条，进了序列会挤掉内存缓冲里要补的正式事件、写满事件表；它也不需要补，一段说完的完整内容在过程（`run.progress`）和回复（`message.added`）里，中途连上的用会话详情的 `typing` 补上。
 - 不带 `since` 时从头补发（按会话过滤也一样，补的是这个会话的历史）：只想要新的就带上 `seq`。
-- 服务重启后序号从头计：手里的序号比服务端当前的还大时会从头补发，以 `GET /api/conversations/{conv_id}` 对一次，用它的 `seq` 接着收。
+- 能补多远：内存里只留最近 5000 条正式事件。用数据库存储（`MATRIX_STORE`，见 [storage.md](reference/storage.md)）时事件都落库，更早的从库里补，
+  断多久都补得上；用 `state.json` 时更早的已经丢了，从内存里最早的那条补起（不报错，中间缺的以对应的 `GET` 接口对一次）。
+- 服务重启：用数据库存储时序号接着库里的往下数，照常续接；用 `state.json` 时序号从头计，手里的序号比服务端当前的还大时会从头补发，
+  以 `GET /api/conversations/{conv_id}` 对一次，用它的 `seq` 接着收。
 
 **过滤**
 
 - 请求头里替谁调，收到的就是谁看得到的事件；每个用户一条连接。谁收得到哪种事件见“事件参考”。
-- 带 `conversation` 时，先按事件属于哪个会话筛，再按人过滤；委托、提问归到发起它的那个会话。
+- 带 `conversation` 时，先按事件属于哪个会话筛，再按人过滤。事件按下面的顺序归到会话，第一个对上的算：
+  1. `data.conversation_id`：消息、`run.progress`、`message.delta`、`conversation.deleted`、`request.updated` 等；
+  2. `data.conversation.id`：`conversation.updated`；
+  3. 嵌着的对象里的 `conversation_id`：`task`（委托链起点的会话）、`question`、`approval`、`request`、`proposal`、`held`、`message`；
+  4. 助理草稿 `draft.home_id`：起草它的那个助理对话；
+  5. `context_id`：`<conv_id>/<agent_id>` 归到那个会话（运行细节、`knowledge.shared`、`remote.upload_failed` / `remote.files_fallback`、`home.conflict`、`gateway.budget`）；
+     `task-…` 和 `task_id` 归到那个委托所在的会话（委托里的运行细节、随委托共享的知识、委托里的 `authority.violation`）。
+- 都对不上的不属于任何会话，按会话过滤时不推：项目、Agent、设备、插件、对外页面、设置类与全站事件，以及 `remote.delete_failed`、`remote.refused`。要这些就另开一条不带 `conversation` 的连接。
 
 **`until=idle`**
 
@@ -1092,11 +1103,47 @@ data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conve
 **其他**
 
 - 这条连接 15 秒没推东西时发一行注释 `: keepalive` 保活；反向代理不要缓冲这条路径（[reverse-proxy.md](reverse-proxy.md)）。
+- 服务停止时所有连接立即结束（浏览器会按 `retry` 重连）。
 - 回答在一轮结束时整条到（`message.added`）。委托出去时 Agent 可能先回一条（“已交给…”），委托回来再回一条：按 `reply_to` 对到问题。
 - **一个问题什么时候做完**：`conversation.updated` 的 `reply_to` 是“此刻在处理哪些用户消息”的快照，集合一变就推；这个问题从里面出来，就是它做完了
   （`blocked` 为真时是停在了失败上）。群聊里别人的问题还在跑时会话不会回到 `idle`，所以只关心自己这个问题时看快照，比等 `idle` 准。
 - 会逐字输出的 Agent（现在是外部平台 Agent）另外推 `message.delta`：按 `stream_id` + `offset` 拼起来显示，回复到了用它换掉（结构见事件参考）。
 - `conversation.updated` 里的会话对象是**推送那一刻**的样子（补发的旧事件也是），不是事件发生时的；整个会话做完用 `until=idle` 关流，某个问题做完看 `reply_to` 快照。
+
+**哪些事件带 `reply_to`**
+
+`reply_to` 是消息 id 数组，说这个事件对应哪条（哪几条）用户消息，含义同消息的 `reply_to`（细节见“事件参考”的通用规则）。
+看得到事件、看不到它所在会话的人（比如执行方 Agent 的所有者看不到发起委托的项目会话）收到的事件里**没有**这个字段（不变量 18）。
+
+| 事件 | 带不带 | 在哪里 | 取值 |
+|---|---|---|---|
+| `message.added` | 带 | `data.message.reply_to` | Agent 的回答、系统的失败说明、出自某一轮的事件消息（草稿、确认卡提示等）：那一轮在回答的消息；人发的消息、成员变动等：`[]` |
+| `conversation.updated` | 带 | `data.reply_to` | **快照**：这个会话此刻在处理的用户消息（正在跑的那一轮、收件箱里排着的、没做完的委托），空闲时 `[]`；集合一变就推一条（状态没变也推） |
+| `conversation.deleted` | 带 | `data.reply_to` | 总是 `[]`（只有归档、空闲的会话能删） |
+| `message.delta`（临时事件） | 带 | `data.reply_to` | 正在输出的这一轮在回答的消息 |
+| `run.progress`、`run.stopping` | 带 | `data.reply_to` | 这一轮在回答的消息；委托里是委托链起点那一轮的 |
+| 运行细节：`runtime.invoke`、`tool.call`、`run.retry`、`skills.shadowed`、`connector.suggested`、`authority.violation`、`approval.refused`、`home.conflict`、`file.fetched`、`remote.file`、`gateway.budget`、`remote.upload_failed`、`remote.files_fallback` | 带 | `data.reply_to` | 同 `run.progress` |
+| `task.created` / `task.updated` | 带 | `data.task.reply_to` | 委托链起点那一轮在回答的消息（建委托时定下，之后不变） |
+| `knowledge.shared` | 带 | `data.reply_to` | 随委托共享：那个委托的；在对话里直接共享：这一轮的 |
+| `question.updated` | 带 | `data.question.reply_to` | 提问的那一轮在回答的消息 |
+| `approval.updated` | 带 | `data.approval.reply_to` | 申请审批的那一轮在回答的消息 |
+| `held.updated` | 带 | `data.held.reply_to` | 被拦下等确认的那条回复或交付对应的消息 |
+| `proposal.updated` | 带 | `data.proposal.reply_to` | 提议的那一轮在回答的消息 |
+| `draft.updated` | 带 | `data.draft.reply_to` | 助理对话里起草的那一轮在回答的消息 |
+| `request.updated` | 不带 | — | 用 `data.request.message_id`：交代这个用户任务的那条用户消息，作用相同 |
+| `project.updated`、`project.invited`、`project.left`、`project.deleted` | 不带 | — | 项目与参与者的变化，和哪条消息都无关 |
+| `agent.updated`、`agent.deleted`、`public.updated`、`device.connected`、`device.disconnected` | 不带 | — | Agent 与设备 |
+| `plugin.records`、`plugin.violation`、`plugin.catalog`、`plugin.submission`、`release.updated` | 不带 | — | 插件与对外页面 |
+| `remote.delete_failed`、`remote.refused` | 不带 | — | 不属于哪一轮的外部平台事件：删对话时删平台副本失败；不是 Matrix 发起的会话的回调 |
+| `schedule.updated`、`skills.updated`、`connection.updated`、`im.updated` | 不带 | — | 只给本人的设置类 |
+| `models.updated`、`blueprint.updated` | 不带 | — | 全站的 |
+
+几种取值的情况：
+
+- **`[]`**：这一轮没在回答任何人（定时、插件叫来看）；`conversation.updated` 在会话空闲时。
+- **多个 id**：一轮把收件箱里排着的几条一起答了；委托交回后汇总的那一轮、续接的那一轮沿用原来的；`conversation.updated` 的快照里同时在处理几条。
+- **判断一个问题做完**：盯 `conversation.updated` 的 `reply_to`，那条消息的 id 从里面出来就是做完了；会话对象 `blocked` 为真、
+  有一条 `reply_to` 相同的 `role: system` 失败说明时，是停在了失败上，否则是答完了。
 
 **错误**
 
@@ -1148,10 +1195,8 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 - **只加不改**：新版本可能加新的事件类型、给 `data` 加字段。不认识的类型、字段忽略即可。
 - **稳定程度**：标“稳定”的是业务系统可以依赖的；标“网页用”的是给 Matrix 自己的网页、审计用的，字段可能随版本变，不建议依赖。
 - 下面表格里的“示例”只写 `data` 部分，省略的字段写作 `…`。
-- **`reply_to`：这个事件对应哪条（哪几条）用户消息**。凡是出自某一轮、某个委托的事件都带它（消息 id 数组，同消息的 `reply_to`）：
-  运行过程（`run.progress`、`message.delta`、`run.stopping` 和运行细节，含 `remote.upload_failed`、`remote.files_fallback`）、
-  委托（`task.*` 的 `task.reply_to`、`knowledge.shared`）、提问（`question.reply_to`）、审批（`approval.reply_to`）、
-  确认卡（`held.reply_to`）、提议（`proposal.reply_to`）、助理草稿（`draft.reply_to`）、消息（`message.reply_to`）。
+- **`reply_to`：这个事件对应哪条（哪几条）用户消息**。凡是出自某一轮、某个委托的事件都带它（消息 id 数组，同消息的 `reply_to`）；
+  每种事件带不带、在哪个字段里，见事件流一节的“哪些事件带 `reply_to`”表。
   会话事件也带：`conversation.updated` 的 `reply_to` 是这个会话**此刻**在处理哪些用户消息的**快照**（空闲时 `[]`），
   这个集合一变就推一条（状态没变也推）；**一个问题从集合里出来，就是它做完了**，不用等同一会话里别的问题。
   出来的原因看会话对象：`blocked` 为真、有一条 `reply_to` 相同的 `role: system` 失败说明，是停在了失败上；否则是答完了。
@@ -1159,12 +1204,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
   这一轮没在回答任何人（定时、插件叫来看）时是 `[]`；
   委托交回后汇总的那一轮、续接的那一轮沿用原来的；委托里是委托链起点上那一轮的。
   看得到事件、看不到它所在对话的人（比如执行方 Agent 的所有者看不到发起委托的项目会话）收到的事件里**没有** `reply_to`（不变量 18）。
-  **不带 `reply_to` 的**（和哪条用户消息都无关）：项目与参与者（`project.updated`、`project.invited`、`project.left`、`project.deleted`）、
-  插件与对外页面（`plugin.records`、`plugin.violation`、`plugin.catalog`、`plugin.submission`、`release.updated`）、
-  Agent 与设备（`agent.updated`、`agent.deleted`、`public.updated`、`device.connected`、`device.disconnected`）、
-  不属于哪一轮的外部平台事件（`remote.delete_failed`：删对话时删平台副本；`remote.refused`：不是 Matrix 发起的会话的回调）、
-  只给本人的设置类（`schedule.updated`、`skills.updated`、`connection.updated`、`im.updated`）、全站的（`models.updated`、`blueprint.updated`）。
-  `request.updated` 也不带：用户任务卡片的 `request.message_id` 就是交代它的那条用户消息，作用相同。
+  不带 `reply_to` 的（项目、Agent、设备、插件、设置类、全站事件，`request.updated` 用 `request.message_id`）也列在那张表里。
 
 ##### 会话与消息
 
@@ -1201,7 +1241,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | 事件 | 稳定程度 | 含义 | 谁收得到 | `data` 结构 | 示例（`data`） |
 |---|---|---|---|---|---|
 | `task.created` / `task.updated` | 稳定 | 委托建了、换了状态（交付、验收、退回、失败、续接） | 看得到委托所在对话（委托链起点的对话）的人，此外委托两端 Agent 的所有者 | `task`：委托摘要（见第三节“委托摘要”），含两端 Agent 的名字 `delegator_name` / `delegatee_name` 与 `reply_to` | `{"task": {"id": "task-5f2a", "conversation_id": "conv-fdfe42ba", "project_id": "prj-2ed74cc5", "delegator_id": "agent-b5b043fe", "delegator_name": "报销助手", "delegatee_id": "agent-25b39643", "delegatee_name": "审核员", "reply_to": ["msg-0b850190"], "parent_task_id": null, "depth": 1, "delegation": {"mission": "核对这张发票", "expected_outcome": "能不能报", …}, "status": "in_review", "summary": "发票有效，可以报", "error": null, "owners": ["user-64f8ac13"], "created_at": 1795678003.1, "delivered_at": 1795678009.8, …}}` |
-| `knowledge.shared` | 网页用 | 一个 Agent 把知识共享给另一个 | 随委托共享时，看得到那个委托的人；在对话里直接共享时同 `run.progress` | `task_id`（`null` = 在对话里直接共享）、`context_id`（对话里共享时：哪个席位）、`from_agent` / `to_agent`、`keys`、`denied`（没共享成的） | `{"task_id": "task-5f2a", "from_agent": "agent-b5b043fe", "to_agent": "agent-25b39643", "keys": ["差旅标准"], "denied": []}` |
+| `knowledge.shared` | 网页用 | 一个 Agent 把知识共享给另一个 | 随委托共享时，看得到那个委托的人；在对话里直接共享时同 `run.progress` | `task_id`（`null` = 在对话里直接共享）、`context_id`（对话里共享时：哪个席位）、`reply_to`、`from_agent` / `to_agent`、`keys`、`denied`（没共享成的） | `{"task_id": "task-5f2a", "from_agent": "agent-b5b043fe", "to_agent": "agent-25b39643", "keys": ["差旅标准"], "denied": []}` |
 
 ##### 提问、审批与确认
 

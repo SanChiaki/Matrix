@@ -10814,7 +10814,7 @@ class Network:
 
     def event_conversation(self, data: dict[str, Any]) -> str | None:
         """事件属于哪个对话（按会话过滤事件流用，先于 event_view，只看字段、不持锁）：
-        conversation_id；嵌套对象（会话、委托、提问、审批……）里的 conversation_id；席位上下文“对话/Agent”；
+        conversation_id；嵌套对象（会话、委托、提问、审批……）里的 conversation_id；草稿的 home_id；席位上下文“对话/Agent”；
         委托上下文按委托所在的对话。都没有就是 None（不属于任何对话，按会话过滤时不推）。"""
         if isinstance(c := data.get("conversation_id"), str):
             return c
@@ -10825,6 +10825,9 @@ class Network:
             v = data.get(k)
             if isinstance(v, dict) and isinstance(v.get("conversation_id"), str):
                 return v["conversation_id"]
+        d = data.get("draft")  # 助理的草稿：起草它的那个助理对话
+        if isinstance(d, dict) and isinstance(d.get("home_id"), str):
+            return d["home_id"]
         ctx_id = data.get("context_id") or data.get("task_id")
         if isinstance(ctx_id, str):
             if "/" in ctx_id:

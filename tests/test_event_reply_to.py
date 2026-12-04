@@ -262,6 +262,8 @@ def test_held_proposal_and_draft_carry_reply_to(tmp_path: Path):
     assert drafts and drafts[0]["reply_to"] == [m3.id]
     ev = next(x for x in home.messages if x.role == "event" and x.draft_id)
     assert ev.reply_to == [m3.id]
+    # 按会话过滤的事件流（/api/events?conversation=）：草稿归到起草它的助理对话
+    assert net3.event_conversation({"user_id": zoe, "draft": drafts[0]}) == home.id
 
 
 def test_run_details_follow_the_conversation_except_unconfirmed_reads(tmp_path: Path):
