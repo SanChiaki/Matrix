@@ -492,7 +492,8 @@ R1 实现与上文的出入（2026-12-03）：存储键仍叫 `schedules`（`Sch
 
 R2 实现与上文的出入（2026-12-04）：投进席位的收件箱项沿用 `{"kind": "schedule", …}`（不是 `routine`），提示词写法同个人定时；
 个人定时的推送会话里暂不留 `routine` 消息（照旧在 `wake` 里写“定时「…」”），只有项目定时留；运行中提问用 `Question.also_users` 让其余推送人也能回答；
-没权限改也是 409（和校验不过一样），不是 403；执行 Agent 的所有者暂停单个 Agent 的定时记为 `agent_paused`（不是 `user`），推送人恢复不了；
+没权限改也是 409（和校验不过一样），不是 403；侧栏未读按设备记（前端存最后一次打开的时间，对比推送会话的 `result_at`），推送会话是群聊时不标未读、只推 IM；
+等所有者确认的回复放出来时不再提醒；执行 Agent 的所有者暂停单个 Agent 的定时记为 `agent_paused`（不是 `user`），推送人恢复不了；
 项目没有归档状态，“项目归档全停”不做；角色被删在下一次到点时才暂停；`routine.run` 事件没做（状态在 `routine.updated` 的视图里）；
 Agent 工具 `schedule` 还只能建个人定时（R4）。实现说明见 [reference/assistant.md](reference/assistant.md)“项目定时”，测试 `tests/test_project_routines.py`。
 

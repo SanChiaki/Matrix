@@ -75,6 +75,15 @@ def runs(net: Network, rid: str) -> list[dict[str, Any]]:
     return net.routine_runs(rid)
 
 
+def when(cond, timeout: float = 5) -> Any:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if v := cond():
+            return v
+        time.sleep(0.02)
+    raise AssertionError("条件没有满足")
+
+
 # ================= 推送会话、群聊定时消息、身份 =================
 def test_project_routine_runs_in_its_own_session_and_leaves_a_note_in_the_chat(tmp_path: Path):
     """不变量 29：bob 建一个叫 alice 的 W 的项目定时，只推给 bob：默认新开一个定时会话，只有 bob 看得到；
@@ -104,7 +113,9 @@ def test_project_routine_runs_in_its_own_session_and_leaves_a_note_in_the_chat(t
     assert set(chat.seats) == seats_before  # 推送会话不是群聊：群聊席位不因它醒
     assert [m.role for m in conv.messages] == ["routine", "agent"] and conv.messages[1].agent_id == w.id
     assert bot.calls[-1].agent_id == w.id and bot.calls[-1].context_id == f"{conv.id}/{w.id}"
-    assert "定时任务「周报」到点了" in bot.calls[-1].prompt or "到点了" in bot.calls[-1].prompt
+    assert "## 定时「周报」到点了" in bot.calls[-1].prompt
+    assert "定时会话「定时：周报」" in bot.calls[-1].prompt and "bob@x.io" in bot.calls[-1].prompt  # 开场说明：推送人看得到
+    assert "私聊" not in bot.calls[-1].prompt.split("## 你的权限")[0]
     assert not net.store.requests and "只有人交代的事" in bot.results[-1]  # 定时轮次没有下发人（不变量 10）
     r, = runs(net, v["id"])
     assert r["status"] == "done" and r["targets"] == [{"agent_id": w.id, "status": "done", "reason": ""}]
@@ -212,10 +223,8 @@ def test_overlap_is_per_agent(tmp_path: Path):
     bot.gate[w.id] = threading.Event()
     v = net.create_routine(alice, "盯着", "看一眼 CI", project_id=g.id, cron="* * * * *", role="dev")
     net.run_schedules(MONDAY_9)
-    deadline = time.time() + 5
-    while time.time() < deadline and not any(c.agent_id == b.id for c in bot.calls):
-        time.sleep(0.02)
-    time.sleep(0.2)
+    first = lambda: {t["agent_id"]: t["status"] for t in runs(net, v["id"])[0]["targets"]}  # noqa: E731
+    when(lambda: first()[b.id] == "done")  # B 跑完了，W 还卡着
     net.run_schedules(MONDAY_9 + 60)
     second = runs(net, v["id"])[0]
     assert {t["agent_id"]: t["status"] for t in second["targets"]}[w.id] == "skipped"
@@ -340,3 +349,166 @@ def test_questions_go_to_the_recipients(tmp_path: Path):
     net.answer_question(q.id, [{"id": "fmt", "selected": ["按任务"]}], actor=carol)
     net.wait_quiet()
     assert "按任务" in bot.results[0] and runs(net, v["id"])[0]["status"] == "done"
+
+
+# ================= 审查后补的 =================
+def test_a_rejected_edit_touches_nothing_else(tmp_path: Path):
+    """改动校验没过：定时一个字段都不改，旧的定时会话也不归档、默认回答的成员不换。"""
+    net, bot, g, (alice, bob, carol, dave), (w, b) = shared(tmp_path)
+    v = net.create_routine(bob, "周报", "整理", project_id=g.id, cron="0 9 * * *", agent_id=b.id, recipients=[bob])
+    conv = net.store.conversations[v["conversation_id"]]
+    s = net.store.schedules[v["id"]]
+    net.set_routine_agent(s.id, b.id, False, actor=bob)  # 暂停（agent_paused）
+    before = len(net.store.conversations)
+    with pytest.raises(NetworkError, match="所有者暂停"):
+        net.update_routine(s.id, {"conversation": "new", "enabled": True}, actor=bob)
+    assert not conv.archived and s.conversation_id == conv.id and len(net.store.conversations) == before
+    # 换推送会话成功时：旧的定时会话归档，留给换之前的推送人
+    net.set_routine_agent(s.id, b.id, True, actor=bob)
+    net.update_routine(s.id, {"conversation": "new", "recipients": "all"}, actor=bob)
+    assert conv.archived and conv.viewers == [bob] and net.can_see_conv(conv, bob) and not net.can_see_conv(conv, carol)
+    # 换执行者没过（推送人都走了还要打开）：新定时会话的默认回答成员不跟着换
+    v2 = net.create_routine(carol, "日报", "整理", project_id=g.id, cron="0 9 * * *", agent_id=w.id, recipients=[carol])
+    conv2 = net.store.conversations[v2["conversation_id"]]
+    net.leave_project(g.id, actor=carol)
+    with pytest.raises(NetworkError, match="推送人"):
+        net.update_routine(v2["id"], {"role": "dev", "enabled": True}, actor=alice)
+    assert conv2.agent_id == w.id and net.store.schedules[v2["id"]].agent_id == w.id
+
+
+def test_putting_an_agent_back_while_something_else_is_broken(tmp_path: Path):
+    """所有者放回自己的 Agent：放回照做；还有别的没修好时不报错，定时仍停着，原因换成真正挡着的那个。"""
+    net, bot, g, (alice, bob, carol, dave), (w, b) = shared(tmp_path)
+    v = net.create_routine(bob, "周报", "整理", project_id=g.id, cron="0 9 * * *", agent_id=w.id, recipients=[bob])
+    s = net.store.schedules[v["id"]]
+    net.set_routine_agent(s.id, w.id, False, actor=alice)
+    net.store.conversations[s.conversation_id].archived = True
+    view = net.set_routine_agent(s.id, w.id, True, actor=alice)
+    assert w.id not in s.excluded_agents and not view["enabled"] and view["paused_reason"] == "conversation_gone"
+    assert any("但定时仍暂停" in m.text for m in net._project_chat(g).messages)
+    net.update_routine(s.id, {"conversation": "new"}, actor=bob)
+    assert s.enabled
+
+
+def test_agent_names_with_spaces_keep_the_instruction_whole(tmp_path: Path):
+    """定时消息里的指令原文存在 routine.instruction：名字里有空格也不会被截错；旧数据按名字整段去掉开头的 @。"""
+    net, bot, g, (alice, bob, carol, dave), (w, b) = shared(tmp_path)
+    ps = net.create_agent("Product Strategy Agent", "产品", [], [], actor=alice)
+    net.add_member(g.id, ps.id, actor=alice)
+    v = net.create_routine(alice, "周报", "写 周报 给大家", project_id=g.id, cron="0 9 * * *", agent_id=ps.id,
+                           conversation="chat")
+    net.run_schedules(MONDAY_9)
+    net.wait_quiet()
+    m = next(x for x in net._project_chat(g).messages if x.role == "routine")
+    assert m.routine["instruction"] == "写 周报 给大家"
+    assert "[定时任务「周报」@Product Strategy Agent] 写 周报 给大家" in format_transcript([m], w.id, net._name)
+    m.routine = {k: x for k, x in m.routine.items() if k != "instruction"}  # 旧数据
+    assert "@Product Strategy Agent] 写 周报 给大家" in format_transcript([m], w.id, net._name)
+    assert runs(net, v["id"])[0]["status"] == "done"
+
+
+def test_questions_from_a_group_chat_round_go_to_the_recipients(tmp_path: Path):
+    """推送会话是群聊时，定时轮次的提问也交给推送人，不交给最近 @ 过它的人。"""
+    bot = Bot()
+    bot.ask = {"id": "fmt", "question": "按什么分组？", "header": "分组", "options": [{"label": "按人"}, {"label": "按任务"}]}
+    net, _, g, (alice, bob, carol, dave), (w, b) = shared(tmp_path, bot)
+    chat = net._project_chat(g)
+    net.send_message(chat.id, "@W 你好", actor=carol, background=False)
+    net.wait_quiet()
+    net.create_routine(alice, "周报", "整理", project_id=g.id, cron="0 9 * * *", agent_id=w.id,
+                       conversation="chat", recipients=[bob])
+    net.run_schedules(MONDAY_9)
+    q, = when(lambda: net.pending_questions(bob))
+    assert q.target_user_id == bob and not net.pending_questions(carol)
+    net.answer_question(q.id, [{"id": "fmt", "selected": ["按人"]}], actor=bob)
+    net.wait_quiet()
+
+
+def test_results_reach_the_recipients(tmp_path: Path):
+    """有结果时提醒推送人（4.1）：推送会话标上 result_at（侧栏未读）；IM 推到推送人开了推送的绑定，别人不推；
+    没有新情况不提醒。"""
+    from matrix.im.bridge import ImBridge
+    from matrix.im.fake import FakeDriver
+
+    net, bot, g, (alice, bob, carol, dave), (w, b) = shared(tmp_path)
+    FakeDriver.instances.clear()
+    br = ImBridge(net, {FakeDriver.kind: FakeDriver})
+    br.start()
+    try:
+        drivers = {}
+        for who, sender in ((bob, "u-bob"), (carol, "u-carol")):
+            net.ensure_assistant(who)
+            out = br.create_channel("fake", {"bot": who, "token": "tok"}, who)
+            drivers[who] = FakeDriver.instances[-1]
+            drivers[who].say(sender, out["code"])
+            br.flush()
+        for s in net.store.schedules.values():  # 有了助理就有默认早报：不掺和
+            s.enabled = False
+        v = net.create_routine(alice, "周报", "整理", project_id=g.id, cron="0 9 * * *", agent_id=w.id,
+                               recipients=[bob])
+        conv = net.store.conversations[v["conversation_id"]]
+        net.run_schedules(MONDAY_9)
+        net.wait_quiet()
+        br.flush()
+        assert conv.result_at == conv.messages[-1].ts and net.conversation_view(conv, bob)["result_at"]
+        pushed = drivers[bob].texts("push")
+        assert len(pushed) == 1 and "定时任务「周报」有结果" in pushed[0] and "周报写好了" in pushed[0]
+        assert drivers[carol].texts("push") == []
+        assert net.event_visible("routine.result", {"routine_id": v["id"], "conversation_id": conv.id,
+                                                    "message_id": conv.messages[-1].id, "users": [bob]}, bob)
+        assert not net.event_visible("routine.result", {"routine_id": v["id"], "conversation_id": conv.id,
+                                                        "message_id": conv.messages[-1].id, "users": [bob]}, carol)
+        bot.replies[w.id] = NOTHING_NEW
+        at = conv.result_at
+        net.run_schedules(MONDAY_9 + DAY)
+        net.wait_quiet()
+        br.flush()
+        assert conv.result_at == at and len(drivers[bob].texts("push")) == 1
+    finally:
+        br.stop()
+
+
+def test_a_stuck_member_counts_as_a_failure(tmp_path: Path):
+    """角色定时里有成员的席位卡着（送不到）：别的成员做完了也算这一次失败，连续 3 次暂停，不会一直悄悄不跑。"""
+    net, bot, g, (alice, bob, carol, dave), (w, b) = shared(tmp_path)
+    v = net.create_routine(alice, "周报", "整理", project_id=g.id, cron="0 9 * * *", role="dev")
+    conv = net.store.conversations[v["conversation_id"]]
+    net._seat(conv, b.id).blocked = "上一轮出错"
+    s = net.store.schedules[v["id"]]
+    for i in range(3):
+        net.run_schedules(MONDAY_9 + i * DAY)
+        net.wait_quiet()
+    r = runs(net, v["id"])[0]
+    assert {t["agent_id"]: t["status"] for t in r["targets"]} == {w.id: "done", b.id: "failed"}
+    assert not s.enabled and s.paused_reason == "failures"
+
+
+def test_only_people_who_manage_the_routine_can_clear_its_session(tmp_path: Path):
+    """清空定时会话：只给能管这个定时的人（推送人与主持人）；定时删了以后只读，谁也不能清空。"""
+    net, bot, g, (alice, bob, carol, dave), (w, b) = shared(tmp_path)
+    v = net.create_routine(carol, "周报", "整理", project_id=g.id, cron="0 9 * * *", agent_id=w.id,
+                           recipients=[bob, carol])
+    conv = net.store.conversations[v["conversation_id"]]
+    net.run_schedules(MONDAY_9)
+    net.wait_quiet()
+    assert net.conversation_view(conv, bob)["can_clear"]
+    net.update_routine(v["id"], {"recipients": [bob]}, actor=alice)
+    assert net.conversation_view(conv, bob)["can_clear"]
+    with pytest.raises(NetworkError, match="unknown"):  # carol 已不是推送人：看都看不到
+        net.clear_conversation(conv.id, actor=carol)
+    net.clear_conversation(conv.id, actor=bob)
+    assert conv.messages == []
+    net.delete_routine(v["id"], actor=alice)
+    with pytest.raises(NetworkError, match="只读"):
+        net.clear_conversation(conv.id, actor=bob)
+
+
+def test_the_creator_is_only_a_record(tmp_path: Path):
+    """定时会话的 owner_id 只是建定时的人：他不是推送人时，看不到会话、也看不到从会话发起的委托。"""
+    net, bot, g, (alice, bob, carol, dave), (w, b) = shared(tmp_path)
+    v = net.create_routine(carol, "周报", "整理", project_id=g.id, cron="0 9 * * *", agent_id=w.id, recipients=[bob])
+    conv = net.store.conversations[v["conversation_id"]]
+    assert conv.owner_id == carol and not net.can_see_conv(conv, carol)
+    from types import SimpleNamespace
+    t = SimpleNamespace(id="task-x", conversation_id=conv.id, owners=[])  # 没记两端所有者的旧委托
+    assert not net.can_see_task(t, carol) and net.can_see_task(t, bob)

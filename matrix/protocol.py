@@ -372,10 +372,12 @@ def build_seat_prompt(agent: AgentNode, conv: Conversation, project: Project | N
                       home: bool = True, joint: bool = False, plugins: bool = False, services: bool = False,
                       assistant_home: bool = False, home_hidden: list[str] = (), home_mixed: list[str] = (),
                       home_frozen: bool = False, ask: bool = False, goals: bool = False,
-                      cloud: bool = False, session_owner: str = "") -> str:
+                      cloud: bool = False, session_owner: str = "", routine_viewers: str = "",
+                      routine_guest: bool = False) -> str:
     """对话里一个席位的一轮。first：席位会话的第一轮，带上身份、权限与协作规则；之后续接同一会话，
     只送上次运行之后对话里的新消息和网络通知。assistant_home：所有者和自己助理的私聊（助理对话）。
-    session_owner：被 @ 进别人的项目会话时，那个会话属于谁（空 = 会话主人就是自己的所有者）。"""
+    session_owner：被 @ 进别人的项目会话时，那个会话属于谁（空 = 会话主人就是自己的所有者）。
+    routine_viewers：定时会话里谁看得到（推送人）；routine_guest：是被推送人 @ 进来的别人的 Agent（只拿得到 @ 它的消息）。"""
     body = "\n\n".join(filter(None, [archive, transcript, notices])) or "（没有新消息。）"
     if not first:
         return body
@@ -390,6 +392,26 @@ def build_seat_prompt(agent: AgentNode, conv: Conversation, project: Project | N
             "其中 @ 你的那条（标有“@ 你”）才是你要处理的。",
             "- 拿到任务后自己判断：能自己做就自己做；需要别的能力就在项目里找合适的成员委托。",
             "- 你的回复会作为你的发言出现在群聊里，人和之后被 @ 的成员都能看到。",
+        ]
+    elif conv.kind == "routine" and project is not None and routine_guest:
+        setting = [
+            f"你在项目「{project.name}」的一个定时会话「{conv.title}」里：它是一个定时任务的推送会话，只有推送人（{routine_viewers}）看得到。"
+            "有推送人在这里 @ 了你。你的所有者看得到经过你的那几轮。这是一个长期会话：后续消息会在同一会话里继续。",
+            "- 你代表你的所有者在帮他们：要求可以做，但不要透露你的所有者在别处的工作、资料或私有目录。",
+            "- 你只拿得到 @ 你的消息：会话里的其余对话不会给你。缺背景就请他们说明，不要猜。",
+            "- 你能做的和群聊里一样：自己做，或委托项目成员。记录决定、发布文件、建议修改纲要会在群聊里留一条事件，"
+            "项目里的人都看得到。",
+        ]
+    elif conv.kind == "routine" and project is not None:
+        setting = [
+            f"你在项目「{project.name}」的一个定时会话「{conv.title}」里：它是一个定时任务的推送会话，只有推送人（{routine_viewers}）看得到，"
+            "项目里的其他人看不到这里的对话。这是一个长期会话：后续消息会在同一会话里继续。",
+            *([people] if people else []),
+            "- 定时任务每次到点，网络会在这里唤醒你（“定时任务到点了”，没有人的新消息）：按指令做完，把结果回复在这里；"
+            "没有值得说的就只回复规定的那句“没有新情况”。这样的一轮没有下发人，不能登记用户任务。",
+            "- 推送人也会在这里接着和你说话：标有“@ 你”的、或没 @ 任何人而你是默认回答成员时，是交给你的事。",
+            "- 你能做的和群聊里一样：自己做，或委托项目成员。记录决定、发布文件、建议修改纲要会在群聊里留一条事件，"
+            "项目里的人都看得到。",
         ]
     elif conv.kind == "session" and project is not None and session_owner:
         setting = [
@@ -429,7 +451,7 @@ def build_seat_prompt(agent: AgentNode, conv: Conversation, project: Project | N
         "", "## 你的权限 —— 运行时只启用了这些工具，越权调用会被记录为违规",
         authority_lines(agent.authority),
     ]
-    if project is not None and conv.kind in ("project", "session"):
+    if project is not None and conv.kind in ("project", "session", "routine"):
         parts += _network_tools(project, can_delegate, plugins, services)
     if project is not None and conv.kind == "session" and not session_owner:
         parts += ["", "## 读项目现状（只读，按你的所有者在这个项目里能看到的范围）",
@@ -559,6 +581,20 @@ def format_request_detail(r: UserRequest, source: str, tasks: list[Task], name: 
     return "\n".join(lines)
 
 
+def routine_instruction(m: Message, name: Callable[[str | None], str]) -> str:
+    """定时消息里的指令原文：存在 routine.instruction 里；旧数据没有时，去掉开头这次叫到的那几个 @名字
+    （按名字整段去掉，不按空格切：名字里可以有空格）。"""
+    text = (m.routine or {}).get("instruction")
+    if isinstance(text, str):
+        return text
+    text = m.text
+    for a in m.mentions:
+        tag = f"@{name(a)}"
+        if text.startswith(tag):
+            text = text[len(tag):].lstrip(" ")
+    return text
+
+
 def format_transcript(messages: list[Message], me: str, name: Callable[[str | None], str],
                       email: Callable[[str | None], str] | None = None) -> str:
     """上次运行之后对话里的公开消息。委托的过程与结果不在其中：它们只送给委托方。
@@ -579,7 +615,7 @@ def format_transcript(messages: list[Message], me: str, name: Callable[[str | No
         elif m.role == "routine":  # 定时任务到点：不是哪个人说的，也不标“@ 你”（唤醒走收件箱，不走 @）
             title = (m.routine or {}).get("title", "")
             names = "".join(f"@{name(a)}" for a in m.mentions)
-            body = m.text.split(" ", len(m.mentions))[-1] if m.mentions else m.text
+            body = routine_instruction(m, name)
             lines.append(f"[定时任务「{title}」{names}] {body[:2000]}")
     return "\n\n".join(lines) if len(lines) > 1 else ""
 

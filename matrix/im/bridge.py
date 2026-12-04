@@ -514,6 +514,8 @@ class ImBridge:
             self._on_progress(data)
         elif ev_type == "conversation.updated":
             self._on_conversation(data)
+        elif ev_type == "routine.result":  # 项目定时有结果：推给推送人开了推送的绑定（docs/scheduled-tasks.md 4.1）
+            self._on_routine_result(data)
         elif ev_type == "held.updated":
             h = data.get("held") or {}
             if h.get("status") == "pending" and data.get("user_id"):
@@ -533,6 +535,23 @@ class ImBridge:
             if q.get("status") == "pending" and q.get("target_user_id"):
                 self._notice(q["target_user_id"], ev_type, data,
                              f"{q.get('agent_name') or 'Agent'} 有问题等你回答，它停在那里等：打开 Matrix 回答，或在那个对话里直接回复。")
+
+    def _on_routine_result(self, data: dict[str, Any]) -> None:
+        conv = self.net.store.conversations.get(str(data.get("conversation_id", "")))
+        m = next((x for x in reversed(conv.messages) if x.id == data.get("message_id")), None) if conv else None
+        if m is None or not m.text.strip():
+            return
+        a = self.net.store.agents.get(m.agent_id or "")
+        where = "群聊" if conv.kind == "project" else f"「{conv.title}」"
+        text = (f"定时任务「{data.get('title', '')}」有结果（{a.name if a else 'Agent'}，在 Matrix 的{where}里）：\n\n"
+                f"{m.text[:3000]}")
+        if m.attachments:
+            text += "\n\n附件：" + "、".join(x.get("name", "") for x in m.attachments) + "（打开 Matrix 的这个对话下载）"
+        for user in data.get("users") or []:
+            if self.net.event_view("routine.result", data, user) is None:
+                continue
+            for b in self._push_targets(user):
+                self._push(b, text)
 
     def _home_conv(self, conv_id: str) -> Any:
         c = self.net.store.conversations.get(conv_id or "")

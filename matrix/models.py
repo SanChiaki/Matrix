@@ -483,6 +483,8 @@ class Conversation:
     routine_id: str = ""                 # 私聊 / 定时会话：给某个定时任务新开的推送会话（docs/scheduled-tasks.md 4.2）
     # 定时会话（kind=routine）的定时删掉以后：当时的推送人，归档的会话还给他们看（定时在时按定时现在的推送人算）
     viewers: list[str] = field(default_factory=list)
+    # 定时会话 / 作推送会话的项目会话：最近一次有结果（定时那一轮发了回复，不含“没有新情况”）的时间，前端据此标未读
+    result_at: float | None = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     # 跨平台的文件（docs/files-across-platforms.md）：多轮里反复提到的同一个文件 id 指哪份附件

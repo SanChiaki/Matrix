@@ -1097,3 +1097,4 @@ dialog.preview.sched-dlg .preview-card { width: auto; overflow-y: auto; }
 .msg.event.routine summary { cursor: pointer; }
 .msg.event.routine .body { color: var(--text); white-space: pre-wrap; margin-top: 4px; }
 .msg.event.routine .tag { margin-left: 4px; }
+.dot-live.unread { background: var(--accent); animation: none; }

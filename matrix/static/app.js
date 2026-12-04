@@ -2860,7 +2860,8 @@ function renderConvList() {
   const pending = new Set((S.snap.proposals || []).filter((p) => p.status === "pending").map((p) => p.conversation_id));
   const dot = (c) => !c ? "" : c.status === "thinking" ? '<span class="dot-live" title="运行中"></span>'
     : c.status === "waiting" ? '<span class="dot-live waiting" title="等委托回报"></span>'
-    : c.blocked ? `<span class="dot-live blocked" title="${(c.resumable || []).length ? "上一轮中断，你可以继续" : "有成员上一轮中断"}"></span>` : "";
+    : c.blocked ? `<span class="dot-live blocked" title="${(c.resumable || []).length ? "上一轮中断，你可以继续" : "有成员上一轮中断"}"></span>`
+    : unread(c) && !opened(c) ? '<span class="dot-live unread" title="定时任务有新结果"></span>' : "";
   // 每个对话只占一行：名字 + 状态点 / 待审核（不再显示最后一条消息，省出垂直空间）
   // extra：名字后面的附加信息（折叠后的会话数）；after：<a> 之后、同一行里的按钮（折叠开关）
   const item = (href, sel, icon, name, c, cls = "", extra = "", after = "") => `<li class="${sel ? "selected" : ""} ${cls}"><a href="#${esc(href)}" title="${esc(name)}"${sel ? ' aria-current="page"' : ""}>
@@ -2923,6 +2924,15 @@ function renderConvList() {
 const homeConv = () => S.snap?.conversations.find((c) => c.kind === "dm" && c.primary && !c.archived && c.agent_id === S.me?.assistant_id);
 
 // 侧栏里的弹出菜单（“更多”、账号）：点按钮开关，点外面、按 Esc、焦点离开就关，上下键在项之间移动
+// 定时任务的结果未读：推送会话最近一次有结果（result_at）晚于我在这台设备上最后一次打开它（记在本机）
+S.seenAt = (() => { try { return JSON.parse(localStorage.getItem("conv-seen") || "{}"); } catch { return {}; } })();
+const unread = (c) => !!c?.result_at && c.result_at > (S.seenAt[c.id] || 0);
+function markSeen(c) {
+  if (!unread(c)) return;
+  S.seenAt[c.id] = c.result_at;
+  try { localStorage.setItem("conv-seen", JSON.stringify(S.seenAt)); } catch {}
+}
+
 // 左侧栏宽度可拖动：拖右边缘的竖条，或聚焦后用左右键；双击恢复默认。宽度记在本机（localStorage）
 // 侧栏里折叠起来的项目（项目 id），记在本机
 S.folded = new Set((() => { try { return JSON.parse(localStorage.getItem("rail-folded") || "[]"); } catch { return []; } })());
@@ -3361,6 +3371,7 @@ function renderThread() {
     $("#msg-form").hidden = true; renderTask(); return;
   }
   $("#msg-form").hidden = !!c.archived;
+  markSeen(c);  // 打开着、看到了：结果不再标未读
   const g = proj(c.project_id), dm = c.kind === "dm", sess = c.kind === "session", peer = agent(c.agent_id);
   const head = c.kind === "routine"
     ? `<span class="avatar session" aria-hidden="true">⏰</span><div class="info"><h2 class="panel-title" style="margin:0">${esc(c.title)} ${pill(c.status)}</h2>
@@ -3389,7 +3400,7 @@ function renderThread() {
       ? `${g ? '<button type="button" class="ghost" id="sess-restore">恢复</button>' : ""}<button type="button" class="danger" id="conv-del">删除</button>`
       : '<button type="button" class="ghost" id="sess-rename">改名</button><button type="button" class="ghost" id="sess-archive">归档</button>')
     : c.archived ? '<button type="button" class="danger" id="conv-del">删除</button>'
-    : c.kind === "routine" ? ""
+    : c.kind === "routine" ? (c.can_clear ? '<button type="button" class="ghost" id="conv-clear" title="清空这个定时会话的记录（推送人共用），执行者从新的会话开始">清空记录</button>' : "")
     : c.kind === "project" && g ? `<button type="button" class="ghost" id="sess-new" title="在这个项目里单独聊，不打扰群聊；只有你看得到">新会话</button>${c.is_host === false ? ""
       : '<button type="button" class="ghost" id="conv-clear" title="清空聊天记录，成员从新的会话开始">清空记录</button>'}`
     : c.is_host === false ? ""  // 共享项目的群聊只有主持人能清空
@@ -3999,7 +4010,13 @@ function routineMsg(m, c) {
     : " · 结果在推送会话（只有推送人看得到）";
   const results = Object.entries(r.results || {}).map(([aid, st]) =>
     `<span class="tag">${esc(m.mentions.length > 1 ? `${aname(aid) || "?"}：` : "")}${esc(ROUTINE_RESULT[st] || st)}</span>`).join("");
-  const body = esc(m.text.split(" ").slice(m.mentions.length).join(" ") || m.text);
+  // 指令原文存在 routine.instruction 里；旧数据去掉开头的 @名字（整段去掉：名字里可以有空格）
+  let text = r.instruction;
+  if (typeof text !== "string") {
+    text = m.text;
+    for (const x of m.mentions) { const tag = `@${aname(x)}`; if (text.startsWith(tag)) text = text.slice(tag.length).trimStart(); }
+  }
+  const body = esc(text);
   const line = `⏰ 定时任务「${esc(r.title || "")}」${who} · 推送给 ${to}${where} ${results}`;
   return c.kind === "project"
     ? `<li class="msg event routine"><details><summary>${line}</summary><div class="body">${body}</div></details><span class="muted">${time(m.ts)}</span></li>`
