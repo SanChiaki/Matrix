@@ -1910,7 +1910,7 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
             raise HTTPException(422, "until=idle 要和一个 conversation 一起用")
         start = resume_seq(since, request.headers.get("last-event-id"), network.bus.last_seq)
         busy = False  # until=idle：这个对话在 since 那一刻在忙，或流里见到它忙了，之后的 idle 才算做完。
-        # 发消息时先到的那条 conversation.updated（自动起标题等）也是 idle，不能据此关流
+        # 以 since 那一刻为准：连上之前就做完的，补推完那条 idle 就关
         for cid in convs:  # 先查可见性：看不到的对话不悄悄推空流
             c = await run_in_threadpool(network.visible_conv, cid, user.id)
             if until:

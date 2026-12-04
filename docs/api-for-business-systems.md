@@ -1095,7 +1095,7 @@ data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conve
 **`until=idle`**
 
 - 以 `since` 那一刻的状态为准：那时会话在忙（上一条还在答），下一个 `idle` 就关流；那时空闲，要先见到它忙（`thinking` / `waiting`）再回到 `idle` 才关。
-  发消息后先到的那条 `conversation.updated`（项目会话自动起标题）不会让它提前关流。
+  连上之前已经做完的，补推完就关。
 - `waiting` 也算忙：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮时，都不会关流。
 - 发消息返回的 `mentions` 是 `[]` **而且** `answers` 是 `null` 时没人接，等不到 `idle`，不要等。
 - 浏览器的 `EventSource` 在服务端关流后会自己重连：收到 `idle` 那条就调 `close()`。后端调用不受影响。
@@ -1105,6 +1105,8 @@ data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conve
 - 这条连接 15 秒没推东西时发一行注释 `: keepalive` 保活；反向代理不要缓冲这条路径（[reverse-proxy.md](reverse-proxy.md)）。
 - 服务停止时所有连接立即结束（浏览器会按 `retry` 重连）。
 - 回答在一轮结束时整条到（`message.added`）。委托出去时 Agent 可能先回一条（“已交给…”），委托回来再回一条：按 `reply_to` 对到问题。
+- `conversation.updated` 的 `status` 是推送那一刻重算的：`working_on` 不空时一定不是 `idle`（有人在跑是 `thinking`，
+  还有排着的、没做完的委托是 `waiting`）。项目会话、另开的私聊会话发第一条消息时起的标题，和 `thinking` 同一条推过来。
 - **一个问题什么时候做完**：`conversation.updated` 的 `finished` 里出现它，就是它做完了（`blocked` 为真时是停在了失败上）。
   `working_on` 是“此刻在处理哪些用户消息”的快照，集合一变就推，`finished` 是这一次从快照里出来的。
   群聊里别人的问题还在跑时会话不会回到 `idle`，所以只关心自己这个问题时看 `finished`，比等 `idle` 准。

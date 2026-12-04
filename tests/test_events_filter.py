@@ -85,16 +85,18 @@ def test_event_conversation_mapping(tmp_path: Path):
 
 
 def test_until_idle_waits_through_session_title_update(tmp_path: Path):
-    """项目会话第一条消息会自动起标题：那条 conversation.updated 还是 idle，不能据此关流；要等这一轮做完。"""
+    """项目会话第一条消息会自动起标题：标题和 thinking 同一条推过来，不会先推一条过时的 idle（像是已经做完）；
+    要等这一轮做完才关流，idle 只有最后那一条。"""
     net, alice, bob, a, b, g, chat = _net(tmp_path)
     c = client(net, "bob@x.io")
     conv = c.post(f"/api/projects/{g.id}/sessions", json={"agent": a.id}).json()
     sent = c.post(f"/api/conversations/{conv['id']}/messages", json={"text": "@A 研究一下"}).json()
     evs = _events(c, conversation=conv["id"], since=sent["seq"], until="idle")
+    raw = [e.data for e in net.bus.since(sent["seq"]) if e.type == "conversation.updated"
+           and e.data["conversation"]["id"] == conv["id"]]
+    assert raw[0]["conversation"]["title"] != "新会话" and raw[0]["conversation"]["status"] != "idle"
+    assert [d["conversation"]["status"] for d in raw].count("idle") == 1 and raw[-1]["conversation"]["status"] == "idle"
     ups = [e["data"]["conversation"] for e in evs if e["type"] == "conversation.updated"]
-    assert ups[0]["title"]  # 起标题的那条先到（事件本身是 idle；推出去的是推送那一刻的会话视图）
-    assert sum(1 for e in net.bus.since(sent["seq"]) if e.type == "conversation.updated"
-               and e.data["conversation"]["id"] == conv["id"] and e.data["conversation"]["status"] == "idle") >= 2
     replies = [e["data"]["message"]["text"] for e in evs if e["type"] == "message.added"
                and e["data"]["message"]["role"] == "agent"]
     assert replies == ["已委托 B", "A 汇总完成"] and ups[-1]["status"] == "idle"

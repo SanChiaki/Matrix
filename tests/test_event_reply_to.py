@@ -511,3 +511,42 @@ def test_every_wakeup_kind_names_the_messages_it_continues(tmp_path: Path):
     with net._lock:
         for d, k in ((net.store.questions, "q-1"), (net.store.proposals, "p-1"), (net.store.requests, "r-1")):
             d.pop(k)
+
+
+def test_no_stale_idle_while_a_message_is_being_worked_on(tmp_path: Path):
+    """另开的会话发第一条消息会起标题：起标题那条 conversation.updated 不能先于唤醒推成 idle（看上去像已经做完，
+    之后却又来了同一条消息的 runtime.invoke）。任何一条 conversation.updated：working_on 不空就不是 idle。"""
+    from tests.test_network import is_task, pair
+
+    net = Network(ScriptedRuntime(lambda call: "好"), tmp_path, seed=False)
+    alice, = users(net, "alice@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    net.direct_chat(a.id, actor=alice)
+    s = net.direct_chat(a.id, actor=alice, new=True)
+    seq = net.bus.last_seq
+    m = net.send_message(s.id, "帮我整理差旅规则", actor=alice)
+    net.wait_quiet()
+    evs = net.bus.since(seq)
+    invoke = next(e.seq for e in evs if e.type == "runtime.invoke")
+    before = [e.data for e in evs if e.type == "conversation.updated" and e.seq < invoke]
+    assert before and all(d["conversation"]["status"] != "idle" for d in before)
+    assert before[0]["conversation"]["title"] != "新会话" and before[0]["working_on"] == [m.id]
+    last = [e.data for e in evs if e.type == "conversation.updated"][-1]
+    assert last["conversation"]["status"] == "idle" and last["finished"] == [m.id]
+
+    def h(call: ScriptCall) -> str:
+        if is_task(call):
+            return "结论"
+        if call.turn == 1:
+            call.tool("delegate", agent="B", mission="查", expected_outcome="结论")
+            return "等"
+        return "汇总"
+    net2 = Network(ScriptedRuntime(h), tmp_path / "n2", seed=False)
+    a2, b2, g2 = pair(net2)
+    chat = net2.project_chat(g2.id)
+    seq = net2.bus.last_seq
+    net2.send_message(chat.id, "@A 查一下")
+    net2.wait_quiet()
+    for net_ in (net, net2):
+        ups = [e.data for e in net_.bus.since(0) if e.type == "conversation.updated"]
+        assert all(d["conversation"]["status"] != "idle" for d in ups if d["working_on"])

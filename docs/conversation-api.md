@@ -353,8 +353,7 @@ sequenceDiagram
     M-->>B: 200 消息（mentions = [默认 Agent]，seq = 1042）
     M->>A: 唤醒，送这条消息
     B->>M: GET /api/events?conversation={conv_id}&since=1042&until=idle
-    M-->>B: conversation.updated（自动起标题）
-    M-->>B: conversation.updated（status = thinking，reply_to = [这条消息]）
+    M-->>B: conversation.updated（status = thinking，working_on = [这条消息]，标题已按内容起好）
     A->>M: 调工具、中途说话
     M-->>B: run.progress（每一步）
     A->>M: 最终回答
@@ -948,7 +947,7 @@ curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/resume $AUTH -H "Content-Ty
 续接点只记正式事件的 `seq`，遇到 `seq` 为 `null` 的跳过。
 
 `until=idle` 怎么判断做完：以 `since` 那一刻的状态为准。那时会话在忙，下一个 `idle` 就关；那时空闲，要先见到它忙（`thinking` / `waiting`）再回到 `idle` 才关。
-所以发消息后先到的那条自动起标题的 `conversation.updated` 不会让它提前关，连上之前已经做完的补推完就关。
+连上之前已经做完的，补推完就关。`status` 是推送那一刻重算的，`working_on` 不空时一定不是 `idle`。
 
 ```bash
 curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=1060&until=idle" $AUTH

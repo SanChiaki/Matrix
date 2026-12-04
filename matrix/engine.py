@@ -5010,8 +5010,6 @@ class Network:
             conv.updated_at = time.time()
             self.store.save()
         self.bus.emit("message.added", conversation_id=conv.id, message=_msg(msg))
-        if renamed:
-            self._emit_conv(conv)
         if answering is not None:
             with self._lock:
                 answering.reply_to = _merge_ids(answering.reply_to, [msg.id])
@@ -5019,6 +5017,8 @@ class Network:
         for aid in targets:
             self._kick("seat", seat_id(conv.id, aid))
         self._refresh_conv(conv.id)  # 它在跑时又来了一条：在处理的消息变了，推一次（没变不推）
+        if renamed:  # 起了标题：放在唤醒之后推，状态已经是 thinking（先推会是一条过时的 idle，像是已经做完了）；
+            self._emit_conv(conv)  # 唤醒时已经带着新标题推过的，这里按关键字段去重不再推；没人接时这里推
         if routed:
             self._route_submit(conv.id, msg.id, msg.id)
         if not background:
@@ -5444,8 +5444,7 @@ class Network:
                 out += self._answering.get(sid, [])
             if not seat.blocked:
                 out += self._item_reply_ids(seat, seat.inbox, conv)
-        out += [x for t in self._tasks_in(conv.id)
-                if t.status in (TaskStatus.RUNNING, TaskStatus.WAITING, TaskStatus.IN_REVIEW) for x in t.reply_to]
+        out += [x for t in self._tasks_in(conv.id) if self._task_unfinished(conv, t) for x in t.reply_to]
         return _dedup(out)  # 来源都是用户消息（@ 它的、插件分派的、委托与目标记着的回答对象）
 
     def _item_reply_ids(self, seat: Seat, items: list[dict[str, Any]], conv: Conversation | None = None) -> list[str]:
@@ -5499,6 +5498,11 @@ class Network:
         和上一条相比关键字段（状态、标题、归档、中断、默认成员）与 reply_to 快照都没变时不推（返回 None）；
         消息数、最后一条消息的变化有 message.added。"""
         with self._lock:
+            status = self._conv_status(conv)  # 每次推都按此刻重算：别处（起标题、归档……）推的也不会带着过时的状态
+            changed = status != conv.status
+            if changed:
+                conv.status = status
+                self.store.save()
             data = self._conv_event(conv)
             c = data["conversation"]
             key = (tuple(data["working_on"]), c.get("status"), c.get("title"), c.get("archived"), c.get("blocked"),
@@ -5506,7 +5510,12 @@ class Network:
             if self._conv_keys.get(conv.id) == key:
                 return None
             self._conv_keys[conv.id] = key
-            return self.bus.emit("conversation.updated", **data)
+            ev = self.bus.emit("conversation.updated", **data)
+            if changed:
+                log = self._status_log.setdefault(conv.id, [])
+                bisect.insort(log, (ev.seq, status))
+                del log[:-STATUS_LOG]
+            return ev
 
     def _conv_event(self, conv: Conversation) -> dict[str, Any]:
         """conversation.updated 的 data：会话对象（摘要）+ working_on：这个会话**此刻**在处理哪些用户消息的快照
@@ -5529,36 +5538,31 @@ class Network:
             conv = self.store.conversations.get(conv_id or "")
             if conv is None:
                 return
-
-            def unfinished(t: Task) -> bool:
-                if t.status in (TaskStatus.RUNNING, TaskStatus.WAITING):
-                    return True
-                if t.status != TaskStatus.IN_REVIEW:
-                    return False
-                if t.parent_task_id:  # 委托方是上一级委托：它还在做才算
-                    parent = self.store.tasks.get(t.parent_task_id)
-                    return parent is not None and parent.status == TaskStatus.RUNNING
-                seat = conv.seats.get(t.delegator_id)
-                return seat is not None and not seat.blocked
-
-            if any(seat_id(conv.id, a) in self._running for a in conv.seats):
-                status = "thinking"
-            elif any(unfinished(t) for t in self._tasks_in(conv.id)) \
-                    or any(s.inbox and not s.blocked for s in conv.seats.values()):
-                status = "waiting"
-            else:
-                status = "idle"
-            changed = status != conv.status
-            if not changed and self._working_on(conv) == self._conv_pushed.get(conv.id, []):
+            if self._conv_status(conv) == conv.status and self._working_on(conv) == self._conv_pushed.get(conv.id, []):
                 return  # 状态没变、在处理的消息也没变：不推
-            if changed:
-                conv.status = status
-                self.store.save()
-            ev = self._emit_conv(conv)  # 还在锁里：快照与推送的顺序一致
-            if changed and ev is not None:
-                log = self._status_log.setdefault(conv.id, [])
-                bisect.insort(log, (ev.seq, status))
-                del log[:-STATUS_LOG]
+            self._emit_conv(conv)  # 还在锁里：快照与推送的顺序一致
+
+    def _task_unfinished(self, conv: Conversation, t: Task) -> bool:
+        """调用方持有锁。这个委托还算这个对话没做完的工作（状态与 working_on 快照共用）：进行中、等待中；
+        已交付、委托方还在（没停在失败上）等着验收。"""
+        if t.status in (TaskStatus.RUNNING, TaskStatus.WAITING):
+            return True
+        if t.status != TaskStatus.IN_REVIEW:
+            return False
+        if t.parent_task_id:  # 委托方是上一级委托：它还在做才算
+            parent = self.store.tasks.get(t.parent_task_id)
+            return parent is not None and parent.status == TaskStatus.RUNNING
+        seat = conv.seats.get(t.delegator_id)
+        return seat is not None and not seat.blocked
+
+    def _conv_status(self, conv: Conversation) -> str:
+        """调用方持有锁。对话此刻的状态（口径见 _refresh_conv）。working_on 不空时一定不是 idle（同一套口径）。"""
+        if any(seat_id(conv.id, a) in self._running for a in conv.seats):
+            return "thinking"
+        if any(self._task_unfinished(conv, t) for t in self._tasks_in(conv.id)) \
+                or any(s.inbox and not s.blocked for s in conv.seats.values()):
+            return "waiting"
+        return "idle"
 
     def status_at(self, conv_id: str, seq: int, now: str) -> str:
         """对话在第 seq 个事件那一刻的状态（GET /api/events?until=idle 用）：那之前最后一次状态变化；
