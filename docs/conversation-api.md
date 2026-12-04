@@ -86,7 +86,7 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 | `agent_id` | string? | 这个会话的默认回答成员：没 @ 任何人的消息交给它；`null` = 没有 |
 | `title` | string | 标题。新会话是 `"新会话"`，第一条消息后按内容自动起 |
 | `owner_id` | string | 会话主人的用户 id |
-| `status` | string | `idle` 空闲 / `thinking` 有 Agent 在跑这一轮 / `waiting` 没有 Agent 在跑，但还有没做完的工作：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮。委托方停在失败上（`blocked`）时不算 |
+| `status` | string | `idle` 空闲 / `thinking` 有 Agent 在跑这一轮 / `waiting` 没有 Agent 在跑，但还有没做完的工作：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮、插件正在决定交给谁、回复在等所有者确认、提议在等人审核。委托方停在失败上（`blocked`）时不算。`idle` 就是真做完了，之后不会再有这次的事件，除非有人再操作 |
 | `archived` | boolean | 已归档（只读） |
 | `blocked` | boolean | 有 Agent 上一轮失败了，还没续接（失败说明看得到对话的人都看得到） |
 | `resumable` | string[] | 其中这个用户能续接的 Agent（@ 它的人），列表里也有 |

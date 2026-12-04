@@ -179,7 +179,7 @@ curl https://matrix.corp.example/api/me \
 | `agent_id` | string? | 这个会话的默认回答成员（私聊是对方 Agent）；`null` = 没有 |
 | `title` | string | 标题 |
 | `owner_id` | string | 开会话的用户 id |
-| `status` | string | `idle` 空闲 / `thinking` 有 Agent 在回答 / `waiting` 没有 Agent 在跑，但还有没做完的工作：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮 |
+| `status` | string | `idle` 空闲 / `thinking` 有 Agent 在回答 / `waiting` 没有 Agent 在跑，但还有没做完的工作：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮、插件正在决定交给谁、回复在等所有者确认、提议在等人审核。`idle` 就是真做完了：之后不会再有这次的事件，除非有人再操作（续接、重写、再发消息）；`blocked` 为真的 `idle` 是停在了失败上 |
 | `archived` | boolean | 已归档（只读） |
 | `blocked` | boolean | 有 Agent 上一轮失败了、还没接着做（看得到会话的人都看得到） |
 | `resumable` | string[] | 其中这个用户能续接的 Agent（@ 它的人） |
@@ -1096,7 +1096,8 @@ data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conve
 
 - 以 `since` 那一刻的状态为准：那时会话在忙（上一条还在答），下一个 `idle` 就关流；那时空闲，要先见到它忙（`thinking` / `waiting`）再回到 `idle` 才关。
   连上之前已经做完的，补推完就关。
-- `waiting` 也算忙：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮时，都不会关流。
+- `waiting` 也算忙：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮、插件正在决定交给谁、回复在等所有者确认、提议在等人审核时，都不会关流。
+  所以等所有者确认的回复、等审核的提议没有结果时，流会一直开着；`blocked` 为真的 `idle`（停在了失败上）照常关流。
 - 发消息返回的 `mentions` 是 `[]` **而且** `answers` 是 `null` 时没人接，等不到 `idle`，不要等。
 - 浏览器的 `EventSource` 在服务端关流后会自己重连：收到 `idle` 那条就调 `close()`。后端调用不受影响。
 

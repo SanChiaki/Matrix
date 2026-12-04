@@ -550,3 +550,36 @@ def test_no_stale_idle_while_a_message_is_being_worked_on(tmp_path: Path):
     for net_ in (net, net2):
         ups = [e.data for e in net_.bus.since(0) if e.type == "conversation.updated"]
         assert all(d["conversation"]["status"] != "idle" for d in ups if d["working_on"])
+
+
+def test_waiting_on_a_person_or_a_plugin_is_not_idle(tmp_path: Path):
+    """等所有者确认的回复、等人审核的席位提议、正在问插件 route 的消息：之后还会接着做（发出回复、唤醒提议的 Agent、
+    交给某个成员），所以会话是 waiting、working_on 里有它们有关的消息，不推一条假的 idle；有了结果才回到 idle。"""
+    from tests.test_flow import leaky, setup
+    net, alice, bob, a, q, g, chat = setup(tmp_path, leaky)
+    asked = net.send_message(chat.id, "@A 能便宜吗", actor=bob, background=False)
+    held = next(h for h in net.store.held.values() if h.status == "pending")
+    assert chat.status == "waiting" and asked.id in net.conversation_detail(chat.id, bob)["working_on"]
+    seq = net.bus.last_seq
+    net.decide_held(held.id, "send", actor=alice)
+    last = [e.data for e in net.bus.since(seq) if e.type == "conversation.updated"][-1]
+    assert last["conversation"]["status"] == "idle" and asked.id in last["finished"]
+
+    def proposing(call: ScriptCall) -> str:
+        if "propose_agent" in " ".join(call.tool_names) and call.turn == 1:
+            call.tool("propose_agent", name="税务顾问", description="查进项税", reason="需要查税")
+        return "好"
+    net2 = Network(ScriptedRuntime(proposing), tmp_path / "n2", seed=False)
+    maya, = users(net2, "maya@x.io")
+    b = net2.create_agent("B", "b", [], ["delegate"], actor=maya)
+    g2 = net2.create_project("P", "", [b.id], actor=maya)
+    chat2 = net2.project_chat(g2.id, actor=maya)
+    m2 = net2.send_message(chat2.id, "@B 报销要交税吗", actor=maya, background=False)
+    p = next(iter(net2.store.proposals.values()))
+    assert p.status == "pending" and chat2.status == "waiting"
+    assert m2.id in net2.conversation_detail(chat2.id, maya)["working_on"]
+
+    with net2._lock:                                                            # 问 route 期间
+        net2._routing["route:msg-x"] = (chat2.id, ["msg-x"])
+        assert net2._conv_status(chat2) == "waiting" and "msg-x" in net2._working_on(chat2)
+        net2._routing.clear()
