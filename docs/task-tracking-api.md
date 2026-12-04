@@ -101,6 +101,7 @@ sequenceDiagram
 | `conversation_id` | string | 在哪个对话下发的 |
 | `conversation_title` / `conversation_kind` | string | 对话标题、类型（`project` 群聊 / `session` 项目会话 / `dm` 私聊） |
 | `message_id` | string | 下发它的那条消息 |
+| `reply_to` | string[] | `[message_id]`，和事件、消息的 `reply_to` 同一个口径（建卡时定下，之后不变）；看不到所在对话的人拿到的卡片没有这个字段 |
 | `project_id` / `project_name` | string? | 所在项目；私聊里的任务可以没有 |
 | `task_ids` | string[] | 这个任务下挂的委托：**只含这个用户看得到的**（委托所在对话里的人、委托两端的所有者） |
 | `delegations` | integer | `task_ids` 的个数 |
@@ -202,7 +203,7 @@ curl $MATRIX/api/board $AUTH
     "status": "in_progress", "summary": "", "agent_id": "agent-b5b043fe", "agent_name": "报销助手",
     "requester_id": "user-05730ea0", "requester": "li@corp.example",
     "conversation_id": "conv-fdfe42ba", "conversation_title": "合同审核", "conversation_kind": "session",
-    "message_id": "msg-0b850190", "project_id": "prj-2ed74cc5", "project_name": "报销咨询",
+    "message_id": "msg-0b850190", "reply_to": ["msg-0b850190"], "project_id": "prj-2ed74cc5", "project_name": "报销咨询",
     "task_ids": ["task-5e21", "task-6f02"], "delegations": 2, "revisions": 0, "feedback": "",
     "reviewed_by": null, "accepted_by_message_id": null, "reopened_by_message_id": null,
     "created_at": 1795678000.1, "delivered_at": null, "finished_at": null}],
@@ -237,7 +238,7 @@ curl $MATRIX/api/requests/req-81c2 $AUTH
 
 ```json
 {"id": "req-81c2", "title": "核对报销合同", "status": "in_progress", "agent_id": "agent-b5b043fe",
- "conversation_id": "conv-fdfe42ba", "message_id": "msg-0b850190", "task_ids": ["task-5e21", "task-6f02"],
+ "conversation_id": "conv-fdfe42ba", "message_id": "msg-0b850190", "reply_to": ["msg-0b850190"], "task_ids": ["task-5e21", "task-6f02"],
  "delegations": 2, "message": "帮我核对一下这份报销合同，重点看付款和违约条款",
  "tasks": [
    {"id": "task-5e21", "parent_task_id": null, "depth": 1, "delegator_id": "agent-b5b043fe",

@@ -7704,7 +7704,7 @@ class Network:
         out = d  # 空的 reply_to 泄露不了什么：留着（conversation.deleted 的 [] 照样推）
         if d.get("reply_to") and not ok(d):
             out = {k: v for k, v in d.items() if k != "reply_to"}
-        for key in ("task", "approval", "question", "held", "proposal", "draft"):
+        for key in ("task", "approval", "question", "held", "proposal", "draft", "request"):
             x = out.get(key)
             if isinstance(x, dict) and x.get("reply_to") and not ok(x):
                 out = dict(out) if out is d else out
@@ -8543,13 +8543,16 @@ class Network:
 
     def request_card(self, r: UserRequest, actor: str | None = None) -> dict[str, Any]:
         """调用方持有锁。任务卡：看板、任务详情、request.updated 事件都用它。挂的委托只列这个人看得到的
-        （委托只给两端 Agent 的所有者，不变量 13）：下发的人不是两端所有者时看不到委托的 id。"""
+        （委托只给两端 Agent 的所有者，不变量 13）：下发的人不是两端所有者时看不到委托的 id。
+        reply_to 是 [message_id]；看不到所在对话的人不给（不变量 18）。"""
         conv = self.store.conversations.get(r.conversation_id)
         p = self.store.projects.get(r.project_id or "")
         tasks = [t for t in r.task_ids if t in self.store.tasks and self.can_see_task(self.store.tasks[t], actor)]
-        return {**r.to_dict(), "task_ids": tasks, "agent_name": self._name(r.agent_id), "requester": self._email(r.requester_id),
+        card = {**r.to_dict(), "task_ids": tasks, "agent_name": self._name(r.agent_id), "requester": self._email(r.requester_id),
                 "conversation_title": conv.title if conv else "", "conversation_kind": conv.kind if conv else "",
-                "delegations": len(tasks), "project_name": p.name if p else None}
+                "delegations": len(tasks), "project_name": p.name if p else None,
+                "reply_to": [r.message_id] if r.message_id else []}  # 同 task.reply_to：交代它的那条用户消息
+        return self._scrub_reply_to(card, actor)
 
     def assign_request(self, request_id: str, project_id: str | None, actor: str | None = None) -> UserRequest:
         """手动归类一张私聊里的任务卡：只能归到自己主持的项目。项目群聊、项目会话里的任务归属由网络认定。"""

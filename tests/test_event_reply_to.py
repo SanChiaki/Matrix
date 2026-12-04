@@ -364,3 +364,27 @@ def test_new_delegations_update_the_index_without_a_rebuild(tmp_path: Path):
     assert net._conv_tasks is built and net._conv_tasks_n == len(net.store.tasks)   # 同一个索引对象：没有重建
     with net._lock:
         assert [t.id for t in net._tasks_in(dm.id)] == ["task-inc1"]
+
+
+def test_request_card_carries_reply_to(tmp_path: Path):
+    """用户任务卡片（request.updated、看板）带 reply_to = [交代它的那条用户消息]；看不到所在对话的人不带（不变量 18）：
+    项目会话里接任务 Agent 的所有者本来就收不到这张卡，卡片自己也按看的人去掉 reply_to。"""
+    def handler(call: ScriptCall) -> str:
+        if "open_request" in " ".join(call.tool_names) and call.turn == 1:
+            call.tool("open_request", title="整理报销", expected_outcome="一份清单")
+        return "好"
+
+    net = Network(ScriptedRuntime(handler), tmp_path, seed=False)
+    alice, bob = users(net, "alice@x.io", "bob@x.io")
+    b = net.create_agent("B", "b", [], [], actor=bob)
+    g, chat = joint(net, alice, "bob@x.io", bob)
+    sess = net.create_session(g.id, actor=alice)
+    seq = net.bus.last_seq
+    m = net.send_message(sess.id, "@B 整理一下报销", background=False, actor=alice)
+    ev = next(e for e in net.bus.since(seq) if e.type == "request.updated")
+    assert net.event_view("request.updated", ev.data, alice)["request"]["reply_to"] == [m.id]
+    assert net.event_view("request.updated", ev.data, bob) is None
+    with net._lock:
+        r = net.store.requests[ev.data["request"]["id"]]
+        assert net.request_card(r, alice)["reply_to"] == [m.id]
+        assert "reply_to" not in net.request_card(r, bob)

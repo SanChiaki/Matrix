@@ -1130,7 +1130,7 @@ data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conve
 | `held.updated` | 带 | `data.held.reply_to` | 被拦下等确认的那条回复或交付对应的消息 |
 | `proposal.updated` | 带 | `data.proposal.reply_to` | 提议的那一轮在回答的消息 |
 | `draft.updated` | 带 | `data.draft.reply_to` | 助理对话里起草的那一轮在回答的消息 |
-| `request.updated` | 不带 | — | 用 `data.request.message_id`：交代这个用户任务的那条用户消息，作用相同 |
+| `request.updated` | 带 | `data.request.reply_to` | `[message_id]`：交代这个用户任务的那条用户消息（建卡时定下，之后不变；看板、任务详情返回的卡片也带） |
 | `project.updated`、`project.invited`、`project.left`、`project.deleted` | 不带 | — | 项目与参与者的变化，和哪条消息都无关 |
 | `agent.updated`、`agent.deleted`、`public.updated`、`device.connected`、`device.disconnected` | 不带 | — | Agent 与设备 |
 | `plugin.records`、`plugin.violation`、`plugin.catalog`、`plugin.submission`、`release.updated` | 不带 | — | 插件与对外页面 |
@@ -1204,7 +1204,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
   这一轮没在回答任何人（定时、插件叫来看）时是 `[]`；
   委托交回后汇总的那一轮、续接的那一轮沿用原来的；委托里是委托链起点上那一轮的。
   看得到事件、看不到它所在对话的人（比如执行方 Agent 的所有者看不到发起委托的项目会话）收到的事件里**没有** `reply_to`（不变量 18）。
-  不带 `reply_to` 的（项目、Agent、设备、插件、设置类、全站事件，`request.updated` 用 `request.message_id`）也列在那张表里。
+  不带 `reply_to` 的（项目、Agent、设备、插件、设置类、全站事件）也列在那张表里。
 
 ##### 会话与消息
 
@@ -1251,7 +1251,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | `approval.updated` | 网页用 | 端侧 Agent 申请工作区外溢、连接器写操作要确认等，审批建了或有了结果 | 审批的决定人（Agent 的所有者，或连接器的授权人） | `approval`：`{id, kind, agent_id, owner_id, conversation_id, context_id, reply_to, tool, reason, args, status, note, created_at, decided_at, …}`；`status` 是 `pending` / `approved` / `rejected` | `{"approval": {"id": "appr-77c0", "kind": "connector", "agent_id": "agent-b5b043fe", "owner_id": "user-64f8ac13", "conversation_id": "conv-fdfe42ba", "tool": "create_invoice", "reason": "…让 报销助手 用你的「财务」（create_invoice）", "status": "pending", "created_at": 1795678120.0, "decided_at": null, …}}` |
 | `held.updated` | 网页用 | 一条回复或交付用到了别处的资料，等所有者确认；或已经确认 / 重写 | 只有那个所有者（会话里的其他人看到的是一条 `role: event`、带 `held_id` 的 `message.added`） | `user_id`：所有者<br>`held`：`{id, kind: reply / delivery, agent_id, agent_name, project_id, project_name, conversation_id, reply_to, text, sources, source_names, audience, audience_emails, status, created_at, decided_at}` | `{"user_id": "user-64f8ac13", "held": {"id": "held-1b2c", "kind": "reply", "agent_id": "agent-b5b043fe", "text": "底线是 50 万", "source_names": ["「Q」"], "audience_emails": ["bob@x.io"], "status": "pending", …}}` |
 | `proposal.updated` | 网页用 | Agent 提议新建成员、改纲要、加技能或插件，提议建了或有了结果 | 审核提议的人 | `proposal`：`{id, kind, proposer_id, conversation_id, project_id, name, description, reason, status, note, reply_to, created_at, decided_at, …}` | `{"proposal": {"id": "prop-9e01", "kind": "member", "proposer_id": "agent-b5b043fe", "project_id": "prj-2ed74cc5", "name": "税务顾问", "reason": "需要查进项税", "status": "pending", …}}` |
-| `request.updated` | 网页用 | 看板上的用户任务（人交代的有交付目标的事）建了、交付了、验收了 | 下发的人和接任务的 Agent 的所有者 | `conversation_id`：在哪个对话里下发的<br>`request`：用户任务卡片 `{id, title, expected_outcome, status, summary, agent_id, requester_id, message_id, task_ids, delegations, project_id, revisions, feedback, created_at, delivered_at, finished_at, …}`；`task_ids` 只含这个用户看得到的委托。完整字段见 [task-tracking-api.md](task-tracking-api.md) 3.1 | `{"conversation_id": "conv-fdfe42ba", "request": {"id": "req-4d10", "title": "整理 11 月差旅报销", "status": "delivered", "agent_id": "agent-b5b043fe", "requester_id": "user-05730ea0", "task_ids": ["task-5f2a"], …}}` |
+| `request.updated` | 网页用 | 看板上的用户任务（人交代的有交付目标的事）建了、交付了、验收了 | 下发的人和接任务的 Agent 的所有者 | `conversation_id`：在哪个对话里下发的<br>`request`：用户任务卡片 `{id, title, expected_outcome, status, summary, agent_id, requester_id, message_id, reply_to, task_ids, delegations, project_id, revisions, feedback, created_at, delivered_at, finished_at, …}`；`reply_to` 是 `[message_id]`；`task_ids` 只含这个用户看得到的委托。完整字段见 [task-tracking-api.md](task-tracking-api.md) 3.1 | `{"conversation_id": "conv-fdfe42ba", "request": {"id": "req-4d10", "title": "整理 11 月差旅报销", "status": "delivered", "agent_id": "agent-b5b043fe", "requester_id": "user-05730ea0", "task_ids": ["task-5f2a"], …}}` |
 
 ##### 项目与参与者
 
