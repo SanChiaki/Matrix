@@ -1092,3 +1092,8 @@ dialog.preview.sched-dlg .preview-card { width: auto; overflow-y: auto; }
 .sched-when input[name=sched_cron] { flex: 1 1 180px; }
 .sched-when [hidden] { display: none; }
 .sched-preview { margin-top: 8px; min-height: 1.2em; }
+/* 定时任务到点的那一条（role=routine）：群聊里折叠成一行，推送会话里展开 */
+.msg.event.routine { align-self: stretch; width: auto; flex-direction: column; gap: 2px; }
+.msg.event.routine summary { cursor: pointer; }
+.msg.event.routine .body { color: var(--text); white-space: pre-wrap; margin-top: 4px; }
+.msg.event.routine .tag { margin-left: 4px; }

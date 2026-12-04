@@ -460,6 +460,8 @@ def _when(ts: float) -> str:
 def _speaker(m: Message, name: Callable[[str | None], str], email: Callable[[str | None], str]) -> str:
     if m.role == "user":
         return f"用户 {email(m.user_id)}" if m.user_id else "用户"
+    if m.role == "routine":  # 不是哪个人说的
+        return f"定时任务「{(m.routine or {}).get('title', '')}」"
     return name(m.agent_id)
 
 
@@ -574,6 +576,11 @@ def format_transcript(messages: list[Message], me: str, name: Callable[[str | No
             lines.append(f"**{name(m.agent_id)}**：{m.text[:4000]}")
         elif m.role == "event":
             lines.append(f"（{m.text}）")
+        elif m.role == "routine":  # 定时任务到点：不是哪个人说的，也不标“@ 你”（唤醒走收件箱，不走 @）
+            title = (m.routine or {}).get("title", "")
+            names = "".join(f"@{name(a)}" for a in m.mentions)
+            body = m.text.split(" ", len(m.mentions))[-1] if m.mentions else m.text
+            lines.append(f"[定时任务「{title}」{names}] {body[:2000]}")
     return "\n\n".join(lines) if len(lines) > 1 else ""
 
 

@@ -21,7 +21,7 @@ const proj = (id) => S.snap?.projects.find((g) => g.id === id);
 const aname = (id) => agent(id)?.name || S.conv?.agent_names?.[id] || id || "（未知）";
 // 项目的对话（群聊、自己的项目会话）开在项目页的“对话”标签里；私聊、助理和归档的对话在对话视图
 const convOf = (id) => !id ? null : S.snap?.conversations.find((x) => x.id === id) || (S.conv && S.conv.id === id && !S.conv.loading ? S.conv : null);
-const inProject = (c) => !!c && (c.kind === "project" || c.kind === "session") && !!c.project_id && !c.archived && !!proj(c.project_id);
+const inProject = (c) => !!c && (c.kind === "project" || c.kind === "session" || c.kind === "routine") && !!c.project_id && !c.archived && !!proj(c.project_id);
 // 对话现在看得见吗：对话视图，或者项目页的“对话”标签
 const chatShown = () => S.view === "chats"
   || (S.view === "projects" && !!S.convId && S.assets?.pid === S.projectSel && S.assets?.tab === "chat");
@@ -2877,7 +2877,8 @@ function renderConvList() {
   $("#project-chat-list").innerHTML = S.snap.projects.map((g) => {
     const c = live.find((x) => x.kind === "project" && x.project_id === g.id);
     // 自己在这个项目里的会话挂在项目下面（只有自己看得到）；发第一条消息之前不列出，打开着时项目这一行保持选中
-    const sess = live.filter((x) => x.kind === "session" && x.project_id === g.id);
+    // 定时会话（推送给我的项目定时）也挂在项目下面，带 ⏰
+    const sess = live.filter((x) => (x.kind === "session" || x.kind === "routine") && x.project_id === g.id);
     const mine = sess.filter((x) => x.message_count).sort((a, b) => b.updated_at - a.updated_at);
     const blank = sess.some((x) => !x.message_count && opened(x));
     // 侧栏里项目和项目会话不带头像（省出宽度）；私聊仍带 Agent 头像，认人
@@ -2888,7 +2889,7 @@ function renderConvList() {
     const sel = opened(c) || blank || (folded && mine.some(opened));
     return item(c ? c.id : `p-${g.id}`, sel, "", g.name, c, mine.length ? "foldable" + (folded ? " folded" : "") : "",
       folded ? `<span class="fold-count" aria-label="${mine.length} 个会话">${mine.length}</span>` : "", fold)
-      + (folded ? "" : mine.map((x) => item(x.id, opened(x), "", x.title, x, "nested")).join(""));
+      + (folded ? "" : mine.map((x) => item(x.id, opened(x), "", (x.kind === "routine" ? "⏰ " : "") + x.title, x, "nested")).join(""));
   }).join("") || '<li class="empty">还没有项目</li>';
 
   // 只列出聊过的私聊（以及当前打开的那个）；要和新的 Agent 私聊，在 Agent 卡片上点“对话”。
@@ -3285,6 +3286,13 @@ function renderMembers() {
   }
   const g = proj(c.project_id);
   if (!g) { setHtml(box, placeholder(c.kind === "session" ? "你已不在这个项目里，会话只读。" : "项目已删除。")); return; }
+  if (c.kind === "routine") {
+    const a = agent(c.agent_id);
+    setHtml(box, `${a ? `<h3>没 @ 时回答</h3><ul class="member-list">${row(a)}</ul>` : '<p class="hint">执行者是一个角色：没有默认回答的成员，@ 具体的成员。</p>'}
+      <p class="hint">定时会话：这个定时每次到点在这里跑一轮，只有它的推送人看得到；推送人变了，能看的人跟着变。
+        在这里接着说、@ 项目里的成员，和项目会话一样；被 @ 的别人的 Agent 只拿得到 @ 它的消息。</p>${workdirsHtml(c)}`);
+    return;
+  }
   if (c.kind === "session") {
     const a = agent(c.agent_id);
     const chat = S.snap.conversations.find((x) => x.kind === "project" && x.project_id === g.id && !x.archived);
@@ -3354,7 +3362,10 @@ function renderThread() {
   }
   $("#msg-form").hidden = !!c.archived;
   const g = proj(c.project_id), dm = c.kind === "dm", sess = c.kind === "session", peer = agent(c.agent_id);
-  const head = sess
+  const head = c.kind === "routine"
+    ? `<span class="avatar session" aria-hidden="true">⏰</span><div class="info"><h2 class="panel-title" style="margin:0">${esc(c.title)} ${pill(c.status)}</h2>
+        <div class="muted">${c.archived ? "定时已删除，只读" : `定时会话 · ${esc(g?.name || "")} · 只有这个定时的推送人看得到 · ${peer ? `没 @ 时由 ${esc(peer.name)} 回答` : "@ 谁谁接"}`}</div></div>`
+    : sess
     ? `<span class="avatar session" aria-hidden="true">›</span><div class="info"><h2 class="panel-title" style="margin:0">${esc(c.title)} ${pill(c.status)}</h2>
         <div class="muted">${c.archived ? "已归档，只读" : `项目会话 · ${esc(g?.name || "")} · ${peer ? `没 @ 时由 ${esc(peer.name)} 回答` : "@ 谁谁接"}，只有你看得到`}</div></div>`
     : dm && !c.primary
@@ -3378,6 +3389,7 @@ function renderThread() {
       ? `${g ? '<button type="button" class="ghost" id="sess-restore">恢复</button>' : ""}<button type="button" class="danger" id="conv-del">删除</button>`
       : '<button type="button" class="ghost" id="sess-rename">改名</button><button type="button" class="ghost" id="sess-archive">归档</button>')
     : c.archived ? '<button type="button" class="danger" id="conv-del">删除</button>'
+    : c.kind === "routine" ? ""
     : c.kind === "project" && g ? `<button type="button" class="ghost" id="sess-new" title="在这个项目里单独聊，不打扰群聊；只有你看得到">新会话</button>${c.is_host === false ? ""
       : '<button type="button" class="ghost" id="conv-clear" title="清空聊天记录，成员从新的会话开始">清空记录</button>'}`
     : c.is_host === false ? ""  // 共享项目的群聊只有主持人能清空
@@ -3391,13 +3403,15 @@ function renderThread() {
     // 左边切换这个项目里的对话（群聊、自己的项目会话、新会话），右边是当前对话的状态和操作
     const live = S.snap.conversations.filter((x) => x.project_id === g.id && !x.archived);
     const group = live.find((x) => x.kind === "project");
-    const mine = live.filter((x) => x.kind === "session" && (x.message_count || x.id === c.id));
+    const mine = live.filter((x) => (x.kind === "session" || x.kind === "routine") && (x.message_count || x.id === c.id));
     const sw = (x, label, title) => `<a href="#${esc(x.id)}" ${x.id === c.id ? 'aria-current="page"' : ""} title="${esc(title)}">${esc(label)}</a>`;
     const switcher = `<nav class="conv-switch" aria-label="这个项目里的对话">
       ${group ? sw(group, "群聊", `${c.members.length} 名成员 · @ 谁，谁接任务`) : ""}
-      ${mine.map((x) => sw(x, x.title, `项目会话：只有你看得到${aname(x.agent_id) ? `，没 @ 时由 ${aname(x.agent_id)} 回答` : ""}`)).join("")}
+      ${mine.map((x) => x.kind === "routine" ? sw(x, `⏰ ${x.title}`, "定时会话：只有这个定时的推送人看得到")
+        : sw(x, x.title, `项目会话：只有你看得到${aname(x.agent_id) ? `，没 @ 时由 ${aname(x.agent_id)} 回答` : ""}`)).join("")}
       <button type="button" class="ghost sm" id="sess-new" title="在这个项目里单独聊，不打扰群聊；只有你看得到">＋ 新会话</button></nav>`;
-    const note = sess ? '<span class="muted sess-note">只有你看得到</span>' : "";
+    const note = sess ? '<span class="muted sess-note">只有你看得到</span>'
+      : c.kind === "routine" ? '<span class="muted sess-note">只有推送人看得到</span>' : "";
     const small = (html) => html.replaceAll('class="ghost"', 'class="ghost sm"');
     $("#thread-head").innerHTML = switcher + stale + note + pill(c.status) + small(sideBtn + actions.replace(/<button[^>]*id="sess-new"[^>]*>[^<]*<\/button>/, ""));
   } else {
@@ -3463,6 +3477,7 @@ function renderThread() {
     if (m.role === "event" && m.draft_id && c.drafts?.[m.draft_id]) return draftCard(c.drafts[m.draft_id]);
     if (m.role === "event" && m.held_id && c.held?.[m.held_id]) return heldCard(c.held[m.held_id]);
     if (m.role === "event") return `<li class="msg event"><span>${esc(m.text)}</span><span class="muted">${time(m.ts)}</span></li>`;
+    if (m.role === "routine") return routineMsg(m, c);
     if (m.role === "system") {
       // 只有 @ 它的人能续接（resumable）；失败说明本身看得到对话的人都看得到
       const resume = lastSys[m.agent_id] === i && (c.resumable || []).includes(m.agent_id) && !c.live?.[m.agent_id]
@@ -3970,6 +3985,27 @@ function editSchedule(x) {
   f.sched_title.focus();
 }
 
+// 定时任务到点的那一条（role=routine，docs/scheduled-tasks.md 4.3）：不是哪个人说的。群聊里默认折叠成一行，
+// 点开看完整指令；推送会话里不折叠，作为这一轮的开头。推送会话的链接只有看得到它的人（推送人）点得开
+const ROUTINE_RESULT = { done: "已完成", nothing_new: "没有新情况", error: "出错", skipped: "跳过（上一次还在跑）",
+  failed: "没送达", stopped: "已终止" };
+function routineMsg(m, c) {
+  const r = m.routine || {};
+  const who = r.role ? `@角色「${esc(r.role_name || r.role)}」（${m.mentions.map((x) => esc(aname(x) || "?")).join("、")}）`
+    : m.mentions.map((x) => `@${esc(aname(x) || "?")}`).join(" ");
+  const to = r.recipients === "all" ? "全体" : (r.recipients || []).map((u) => esc(proj(c.project_id)?.participant_emails?.[u] || "参与者")).join("、");
+  const target = S.snap.conversations.find((x) => x.id === r.conversation_id);
+  const where = r.conversation_id === c.id ? "" : target ? ` · 结果在<a href="#${esc(target.id)}">「${esc(target.title)}」</a>`
+    : " · 结果在推送会话（只有推送人看得到）";
+  const results = Object.entries(r.results || {}).map(([aid, st]) =>
+    `<span class="tag">${esc(m.mentions.length > 1 ? `${aname(aid) || "?"}：` : "")}${esc(ROUTINE_RESULT[st] || st)}</span>`).join("");
+  const body = esc(m.text.split(" ").slice(m.mentions.length).join(" ") || m.text);
+  const line = `⏰ 定时任务「${esc(r.title || "")}」${who} · 推送给 ${to}${where} ${results}`;
+  return c.kind === "project"
+    ? `<li class="msg event routine"><details><summary>${line}</summary><div class="body">${body}</div></details><span class="muted">${time(m.ts)}</span></li>`
+    : `<li class="msg event routine"><div class="content"><div>${line}</div><div class="body">${body}</div></div><span class="muted">${time(m.ts)}</span></li>`;
+}
+
 function delegBtn(t, child) {
   return `<button type="button" class="deleg${child ? " child" : ""}${S.taskSel === t.id ? " selected" : ""}" data-id="${esc(t.id)}">
     <span class="route"><span class="name">${esc(aname(t.delegator_id))}</span><span class="arrow">→</span><span class="name">${esc(t.delegatee_id ? aname(t.delegatee_id) : "（项目外）")}</span>${pill(t.status)}</span>
@@ -4146,6 +4182,13 @@ function composerHint() {
   if (c.kind === "dm") {
     m.placeholder = "和它说点什么";
     $("#msg-hint").innerHTML = SEND_HINT;
+    return;
+  }
+  if (c.kind === "routine") {
+    const peer = agent(c.agent_id);
+    m.placeholder = peer ? `接着交代 ${peer.name}，或者 @ 项目里的成员` : "@ 项目里的成员把事交给它";
+    $("#msg-hint").innerHTML = (who.length ? `交给 ${who.map((a) => esc(a.name)).join("、")}`
+      : peer ? `交给 ${esc(peer.name)}` : '<span class="warn">没有 @ 任何人：消息会留在这里，但不会有 Agent 处理</span>') + ` · ${SEND_HINT}`;
     return;
   }
   if (c.kind === "session") {

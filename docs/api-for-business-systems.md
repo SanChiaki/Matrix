@@ -1046,6 +1046,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 |---|---|---|---|
 | `draft.updated` | 助理起草了一条要发进项目的消息，或已发出 / 丢弃 | `user_id`、`draft: {id, agent_id, project_id, project_name, text, status, message_id, …}` | `{"user_id": "user-05730ea0", "draft": {"id": "draft-2a", "project_name": "差旅报销", "text": "@报销助手 帮我报 11 月的打车费", "status": "pending", …}}` |
 | `schedule.updated` | 他的定时建了、改了、删了 | `user_id`、`schedule: {id, title, instruction, cron, at, enabled, agent_name, when, …}`（删掉时是 `{id, deleted: true}`） | `{"user_id": "user-05730ea0", "schedule": {"id": "sch-01", "title": "早报", "cron": "0 9 * * 1-5", "enabled": true, …}}` |
+| `routine.updated` | 项目定时建了、改了、暂停了、删了（发给项目参与者） | `routine_id`、`project_id`、`routine`（按看的人算的视图：`{id, title, scope, project_id, agent_id, role, recipients, enabled, paused_reason, when, executors, conversation, can_manage, …}`）；删掉时是 `{routine_id, deleted: true, users}` | `{"routine_id": "sched-01", "project_id": "prj-01", "routine": {"id": "sched-01", "title": "周报", "role": "dev", "enabled": true, …}}` |
 | `skills.updated` | 他的个人技能变了 | `user_id` | `{"user_id": "user-05730ea0"}` |
 | `connection.updated` | 他的连接器授权变了 | `user_id`、`connection_id` | `{"user_id": "user-05730ea0", "connection_id": "conn-7d"}` |
 | `im.updated` | 他的 IM 机器人或绑定变了 | `user_id`、`channel_id` | `{"user_id": "user-05730ea0", "channel_id": "ch-wecom"}` |

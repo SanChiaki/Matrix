@@ -548,6 +548,24 @@ class SchedulePatch(BaseModel):
     conversation: str | None = None
 
 
+class RoutineIn(ScheduleIn):
+    """新建一个定时（docs/scheduled-tasks.md 11.1）：不给 project_id 是个人定时（同 ScheduleIn）；
+    给了是项目定时：执行者 agent_id 与 role 二选一，recipients 是 "all"（默认）或参与者名单，
+    conversation 是 new（新开一个定时会话，默认）| chat（群聊）| 一个项目会话 id。"""
+    project_id: str | None = None
+    role: str = ""
+    recipients: str | list[str] | None = None
+
+
+class RoutinePatch(SchedulePatch):
+    role: str | None = None
+    recipients: str | list[str] | None = None
+
+
+class RoutineAgentIn(BaseModel):
+    participate: bool
+
+
 class ConversationIn(BaseModel):
     """打开对话：project_id → 这个项目的群聊；agent_id → 和它的私聊主会话（第一次打开时创建）；
     agent_id + new=true → 另开一个私聊会话（title 不给时先是“新会话”，发第一条消息后按内容起）。"""
@@ -1785,6 +1803,47 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
     def delete_schedule(schedule_id: str, user: Me) -> dict:
         network.delete_schedule(schedule_id, actor=user.id)
         return {"ok": True}
+
+    # ---- 定时任务（个人与项目，docs/scheduled-tasks.md 11.1）：/api/schedules 是个人定时的旧接口，结构不变 ----
+    @app.get("/api/routines")
+    def list_routines(user: Me, scope: str = "", project_id: str = "", filter: str = "") -> list:
+        return network.routines(user.id, scope=scope, project_id=project_id, filter=filter)
+
+    @app.post("/api/routines")
+    def create_routine(body: RoutineIn, user: Me) -> dict:
+        return network.create_routine(user.id, body.title, body.instruction, project_id=body.project_id or "",
+                                      cron=body.cron, at=body.at, after_minutes=body.after_minutes, tz=body.tz,
+                                      end_at=body.end_at, agent_id=body.agent_id, role=body.role,
+                                      recipients=body.recipients, conversation=body.conversation)
+
+    @app.get("/api/routines/preview")
+    def preview_routine(cron: str, user: Me, tz: str = "", n: int = 3) -> list:
+        return network.schedule_preview(cron, tz, n)
+
+    @app.get("/api/routines/{routine_id}")
+    def get_routine(routine_id: str, user: Me) -> dict:
+        return network.routine(routine_id, actor=user.id)
+
+    @app.patch("/api/routines/{routine_id}")
+    def update_routine(routine_id: str, body: RoutinePatch, user: Me) -> dict:
+        return network.update_routine(routine_id, body.model_dump(exclude_unset=True), actor=user.id)
+
+    @app.delete("/api/routines/{routine_id}")
+    def delete_routine(routine_id: str, user: Me) -> dict:
+        network.delete_routine(routine_id, actor=user.id)
+        return {"ok": True}
+
+    @app.put("/api/routines/{routine_id}/agents/{agent_id}")
+    def routine_agent(routine_id: str, agent_id: str, body: RoutineAgentIn, user: Me) -> dict:
+        return network.set_routine_agent(routine_id, agent_id, body.participate, actor=user.id)
+
+    @app.post("/api/routines/{routine_id}/run")
+    def run_routine(routine_id: str, user: Me) -> dict:
+        return network.run_routine_now(routine_id, actor=user.id)
+
+    @app.get("/api/routines/{routine_id}/runs")
+    def routine_runs(routine_id: str, user: Me, limit: int = 50) -> list:
+        return network.routine_runs(routine_id, actor=user.id, limit=limit)
 
     @app.put("/api/me/assistant")
     def set_assistant(body: AssistantIn, user: Me) -> dict:

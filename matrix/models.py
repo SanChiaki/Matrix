@@ -381,7 +381,7 @@ MESSAGE_EDITS = [0]   # 建好之后又被改过的消息累计次数（见 Mess
 @dataclass
 class Message:
     id: str
-    role: str                            # user | agent | system（某个席位的通知）| event（群聊里的成员变动）
+    role: str                            # user | agent | system（某个席位的通知）| event（群聊里的成员变动）| routine（定时任务到点，不是任何人说的）
     text: str
     agent_id: str | None = None          # agent：谁说的；system：哪个席位的通知（例如这一轮中断）
     mentions: list[str] = field(default_factory=list)  # user：@ 到的 Agent（私聊里就是对方）
@@ -402,6 +402,9 @@ class Message:
     answers: str | None = None           # user：这条消息回答了哪个问题（Question id）；提问的那一轮已经拿到，不再作为新消息送给它
     about: str | None = None             # event：说的是哪份资料 / 哪个技能（`file:<路径>`、`skill:<名字>`）；
                                          # 那一项不在某个 Agent 的可见范围里时，这条不送给它（不变量 26）
+    # routine：定时任务到点的这一条（docs/scheduled-tasks.md 4.3）：{id, title, run_id, role, conversation_id, recipients,
+    # results: {agent_id: done | nothing_new | error | skipped | failed}}。mentions 只用来渲染与送达，不经 @ 解析
+    routine: dict[str, Any] | None = None
     ts: float = field(default_factory=time.time)
 
     # 改动计数（不是字段，不进 to_dict / asdict）：数据库存储只重写计数变了的消息（M7，store.DbBackend）；
@@ -467,6 +470,7 @@ class Conversation:
 
     id: str
     kind: str                            # project（项目群聊，被 @ 的成员接任务）| session（项目会话）| dm（私聊，不能委托）
+                                         # | routine（定时会话：项目定时的推送会话，只给推送人看）
     project_id: str | None               # 所在项目（群聊与项目会话）；项目被删后为 None
     agent_id: str | None                 # 私聊对象 / 项目会话的默认成员（没 @ 时回答，可以没有）；群聊为 None
     title: str
@@ -476,7 +480,9 @@ class Conversation:
     status: str = "idle"                 # idle | thinking（有席位在跑一轮）| waiting（有进行中的委托）
     archived: bool = False
     primary: bool = False                # 私聊：这个（用户, Agent）的主会话（不能归档、删除；POST /api/conversations 不带 new 时返回它）
-    routine_id: str = ""                 # 私聊：给某个定时任务新开的推送会话（docs/scheduled-tasks.md 4.2）
+    routine_id: str = ""                 # 私聊 / 定时会话：给某个定时任务新开的推送会话（docs/scheduled-tasks.md 4.2）
+    # 定时会话（kind=routine）的定时删掉以后：当时的推送人，归档的会话还给他们看（定时在时按定时现在的推送人算）
+    viewers: list[str] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     # 跨平台的文件（docs/files-across-platforms.md）：多轮里反复提到的同一个文件 id 指哪份附件
@@ -772,8 +778,8 @@ class Routine:
     存储键沿用 schedules（state.json 与数据库里都是），旧数据缺的字段取默认值。"""
 
     id: str
-    owner_id: str                        # 个人定时：创建人，也是唯一的推送人
-    agent_id: str                        # 执行 Agent，可改
+    owner_id: str                        # 创建人：个人定时也是唯一的推送人；项目定时只是记录（不代表谁、不影响权限）
+    agent_id: str                        # 执行 Agent，可改；项目定时按角色执行时为空
     title: str
     instruction: str                     # 到点时交给 Agent 的话
     cron: str = ""
@@ -781,10 +787,15 @@ class Routine:
     tz: str = ""                         # IANA 时区，如 Asia/Shanghai；空 = 部署默认（服务器本地时间）
     end_at: float | None = None          # 可选结束时间：过了就停用
     catch_up: bool = True                # 停机错过的，在宽限内补最近一次
-    scope: str = "personal"              # personal（R1 只有这一种）| project（R2）
-    conversation_id: str = ""            # 推送会话：空 = 和执行 Agent 的私聊主会话；否则是和它另开的私聊会话
+    scope: str = "personal"              # personal | project
+    project_id: str = ""                 # 项目定时：属于哪个项目
+    role: str = ""                       # 项目定时的执行者可以是一个角色（Project.roles 的 key），与 agent_id 二选一；到点才解析成员
+    excluded_agents: list[str] = field(default_factory=list)  # 角色定时里被所有者拿掉的 Agent（5.3）
+    recipients: list[str] | None = None  # 项目定时的推送人：None = 全体参与者（跟着项目成员走）；个人定时只有 owner_id
+    conversation_id: str = ""            # 推送会话：个人定时空 = 私聊主会话，否则是和执行 Agent 另开的私聊会话；
+                                         # 项目定时是定时会话（kind=routine）、群聊或某个项目会话
     enabled: bool = True
-    paused_reason: str = ""              # 空 | user | failures | conversation_gone | ended
+    paused_reason: str = ""              # 空 | user | failures | conversation_gone | ended | agent_gone | role_gone | no_recipients
     created_by: str = "user"             # user（人在界面上建的）| signup（注册时的默认早报）| 建它的 Agent 的 id
     last_due: float | None = None        # 最近一次处理过的到点时间（触发、跳过或记为错过）：同一次到点只处理一次
     last_fired: float | None = None
@@ -813,6 +824,9 @@ class RoutineRun:
     fired_at: float | None = None
     status: str = "pending"              # pending | delivered | skipped | missed | failed | done | nothing_new | error | stopped
     reason: str = ""
+    role: str = ""                       # 这次的执行者是角色时，角色的 key
+    targets: list[dict[str, Any]] = field(default_factory=list)  # 项目定时这次叫到的每个 Agent：{agent_id, status, reason}
+    chat_message_id: str = ""            # 项目定时：群聊里那条定时消息
     agent_id: str = ""                   # 这次叫到的 Agent
     conversation_id: str = ""            # 这次的推送会话
     catch_up: bool = False               # 是停机后补的那一次
@@ -909,6 +923,7 @@ class Question:
     items: list[dict[str, Any]] = field(default_factory=list)
     target_agent_id: str | None = None   # 现在等谁回答：委托方 Agent
     target_user_id: str | None = None    # 或者一个人
+    also_users: list[str] = field(default_factory=list)  # 定时会话里的问题：其余推送人也能回答（任一个回答都算）
     escalated: str = ""                  # 转给人的原因（委托方转的、委托方这一轮没回答、委托方跑不起来、用到了别处的资料）
     status: str = "pending"              # pending | answered | cancelled
     answers: list[dict[str, Any]] = field(default_factory=list)  # [{id, selected: [label…], custom?}]

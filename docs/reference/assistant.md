@@ -71,3 +71,30 @@
 - 定时轮次**没有下发人**（`ctx.addressed` 为空）：`open_request` 被拒绝，不能登记用户任务（不变量 10、21）。
 - 少打扰：只由定时唤醒的一轮，回复是“没有新情况”（`NOTHING_NEW`）时不往助理对话发。
 - 开关、删除定时不打断正在跑的一轮；清空助理对话记录不取消定时。
+
+## 项目定时：执行者是项目里的一个 Agent 或一个角色，结果推给推送人（不变量 29）
+
+设计见 [scheduled-tasks.md](../scheduled-tasks.md)（R2）。和个人定时是同一个 `Routine`（`scope="project"`、`project_id`），共用调度、补跑、执行记录。
+
+- **建**：项目参与者都能建（`POST /api/routines` 带 `project_id`，或 `Network.create_routine`）。执行者 `agent_id`（项目里的任何一个 Agent 成员，共享项目里可以是别人的）与
+  `role`（`Project.roles` 的 key 或名字）二选一；推送人 `recipients` 是 `"all"`（默认，跟着项目参与者走）或一个或多个现在的参与者（用户 id 或邮箱）；
+  推送会话 `conversation`：`new`（默认，新开一个定时会话 `Conversation(kind="routine", routine_id=…)`）、`chat`（群聊）、
+  或一个项目会话（只有推送人是固定名单、正好是它的主人一个人时）。每个项目最多 `max_schedules` 个。创建人（`owner_id`）只是记录。
+- **谁能做什么**（第 6 节）：参与者都看得到（`GET /api/routines?project_id=&filter=mine|inbox|my_agents|paused`）；改、停、删、现在跑一次（`POST …/run`）只有推送人与主持人；
+  执行记录（`GET …/runs`）给推送人、主持人和执行 Agent 的所有者；项目外的人 404，看得到、管不了的 409。`/api/schedules` 只有个人定时，结构不变。
+- **定时会话**：只给定时现在的推送人看（`_conv_viewers`；推送人变了能看的人跟着变）；在项目会话列表（`GET /api/projects/{id}/sessions`）与侧栏里带 ⏰。
+  推送人在里面接着说话、@ 项目里的成员和项目会话一样；没 @ 时执行者是一个 Agent 就交给它，是角色就要 @ 具体的成员。被 @ 进来的、既不是执行者、所有者也不是推送人的 Agent 只拿得到 @ 它的消息。
+  推送人都能终止、续接里面的一轮；运行中提问交给推送人（`Question.also_users` 是其余推送人，任一个回答都算）。回复的信息流按推送人算在场的人（不变量 22）。
+  不能单独删：定时删了以后归档为只读、记下当时的推送人（`Conversation.viewers`），之后可以删；换推送会话时旧的定时会话同样归档。席位各有自己的工作目录。
+- **到点**（`_fire_project`）：先查推送人、执行者、推送会话；没问题就在群聊里发一条 `role="routine"` 的消息（`user_id` 为空、`mentions` 是这次叫到的 Agent，
+  `routine={id, title, run_id, role, role_name, conversation_id, recipients, results}`），推送会话不是群聊时那里也留一条作为这一轮的开头；
+  然后往推送会话里每个叫到的 Agent 的席位各投 `{"kind": "schedule", "schedule_id", "run_id"}`、各自唤醒。定时消息不经 @ 解析、不进 `ctx.addressed`，推送会话不是群聊时群聊席位不醒。
+  被唤醒的那个席位不再在“对话里的新消息”里重复看到自己这一次的定时消息；别的席位看到的是一行 `[定时任务「…」@W] 指令`，不标“@ 你”。读工具与插件桥的 `chat.read` 读得到它。
+- **执行记录按 Agent 分开**：`RoutineRun.targets = [{agent_id, status, reason}]`；重叠按（定时，Agent）跳过；叫到的都结束才定总状态（有出错算出错，否则有完成算完成），
+  计一次失败或清零；群聊里那条定时消息的 `routine.results` 跟着标上每个 Agent 的结果（`NOTHING_NEW` 标“没有新情况”，回复不发）。
+- **失效与修复**（第 7 节）：执行 Agent 离开项目或被删 → `agent_gone`；角色被删 → `role_gone`；角色现在没有成员 → 这次 `failed`、计入连续失败；
+  固定名单里的推送人离开就去掉，名单空了 → `no_recipients`；推送会话被归档、删除或不再合规 → `conversation_gone`。都在群聊记一条提醒；
+  改了对应的字段（换执行者、选推送人、换推送会话）就自动恢复。创建人离开不影响。项目删除时项目定时一并删、执行记录删掉，定时会话归档留给删时的推送人。
+- **执行 Agent 的所有者**（5.3，`PUT /api/routines/{id}/agents/{agent_id}` `{participate}`）：执行者就是他的 Agent 时，拿掉 = 暂停整个定时（`agent_paused`，
+  推送人恢复不了，要换执行者或等所有者放回来）；执行者是角色时只把自己的 Agent 加进 / 移出 `excluded_agents`。都在群聊记一条。
+- **事件**：项目定时变了发 `routine.updated`（`{routine_id, project_id}`，按看的人现算 `routine`；删了是 `{routine_id, deleted, users}`），个人定时仍发 `schedule.updated`。

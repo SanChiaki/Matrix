@@ -361,6 +361,8 @@ class Network:
             return actor == task.caller_id
         if conv is None:
             return False
+        if conv.kind == "routine":
+            return actor in self._conv_viewers(conv)
         if conv.kind != "project":
             return actor == conv.owner_id
         seat = conv.seats.get(a.id)
@@ -419,6 +421,8 @@ class Network:
         return actor is None or g.owner_id is None or actor in g.people
 
     def can_see_conv(self, c: Conversation, actor: str | None) -> bool:
+        if actor is not None and c.kind == "routine":  # 定时会话：只给这个定时现在的推送人（docs/scheduled-tasks.md 4.2，不变量 29）
+            return actor in self._conv_viewers(c)
         if actor is None or c.owner_id is None:
             return True
         if c.kind == "project" and c.project_id:
@@ -438,7 +442,7 @@ class Network:
         if actor in t.owners or (not t.owners and conv.owner_id == actor):
             return True
         return self.can_see_conv(conv, actor) and (
-            conv.kind == "project" or (conv.kind == "session" and actor == conv.owner_id))
+            conv.kind in ("project", "routine") or (conv.kind == "session" and actor == conv.owner_id))
 
     def can_see_message(self, m: Message, actor: str | None) -> bool:
         return actor is None or not m.audience or actor in m.audience
@@ -455,7 +459,7 @@ class Network:
             return True
         if conv is None or not self.can_see_conv(conv, actor):
             return False
-        return conv.kind == "project" or (conv.kind == "session" and actor == conv.owner_id)
+        return conv.kind in ("project", "routine") or (conv.kind == "session" and actor == conv.owner_id)
 
     def sees_reply_text(self, a: AgentNode | None, actor: str | None, conv: Conversation | None) -> bool:
         """调用方持有锁。还没交付的回复正文（message.delta、草稿 typing、实时过程里的话 `text` 步）与席位工作目录：
@@ -694,7 +698,8 @@ class Network:
                 if c.kind == "dm" and c.agent_id == agent_id:
                     c.archived = True  # 私聊记录保留，只读
             del self.store.agents[agent_id]
-            for x in [x for x in self.store.schedules.values() if x.agent_id == agent_id]:  # 定时随 Agent 删除
+            # 个人定时随 Agent 删除；项目定时上面移出项目时已暂停（agent_gone），等推送人换执行者
+            for x in [x for x in self.store.schedules.values() if x.agent_id == agent_id and x.scope != "project"]:
                 del self.store.schedules[x.id]
                 self.store.drop_runs(x.id)
             for d in self.store.drafts.values():
@@ -812,6 +817,9 @@ class Network:
                 g.flow_grants.pop(aid, None)
             if g.default_agent_id in removed:  # 默认回答成员离开了项目（移出、被删、随所有者退出）：清空，
                 g.default_agent_id = None      # 不悄悄换成别人，它再加回来也不会自己变回默认
+            for s in self.store.schedules.values():  # 执行者就是它的项目定时：暂停，提醒推送人换执行者（第 7 节）
+                if s.scope == "project" and s.project_id == g.id and s.agent_id in removed:
+                    self._routine_paused(s, "agent_gone", f"{self._name(s.agent_id)} 离开了项目，推送人换一个执行者后再打开")
 
     def _people_event(self, g: Project, text: str, about: str | None = None) -> None:
         """调用方持有锁。参与者变动写进群聊。about：说的是哪份资料 / 哪个技能（可见范围外的 Agent 收不到，不变量 26）。"""
@@ -833,6 +841,8 @@ class Network:
             self.hosted_project(project_id, actor)
             if any(c.project_id == project_id and c.status != "idle" for c in self.store.conversations.values()):
                 raise NetworkError("项目内有进行中的对话，不能删除")
+            for s in [s for s in self.store.schedules.values() if s.project_id == project_id]:
+                self._drop_routine(s)  # 项目定时随项目删除；定时会话归档，留给删时的推送人
             del self.store.projects[project_id]
             self.store.drop_runs_with_prefix(f"plugin:{project_id}:")  # 插件定时触发的执行记录
             for r in self.store.releases.values():  # 项目没了，发出去的一并撤回（不变量 23）
@@ -930,6 +940,11 @@ class Network:
             if c.kind == "session" and c.project_id == g.id and c.owner_id == user_id:
                 c.archived = True
         self._people_event(g, text)
+        for s in self.store.schedules.values():  # 固定名单里的推送人：去掉；名单空了暂停（第 7 节）
+            if s.scope == "project" and s.project_id == g.id and s.recipients is not None and user_id in s.recipients:
+                s.recipients = [u for u in s.recipients if u != user_id]
+                if not s.recipients:
+                    self._routine_paused(s, "no_recipients", "推送人都离开了项目，主持人选好推送人后再打开")
 
     def home_mounted(self, g: Project | None, agent: AgentNode) -> bool:
         """私有目录挂不挂：云侧总是挂（挂哪些文件由信息流规则决定，见 _home_plan）；端侧还没有来源标签，
@@ -3086,10 +3101,9 @@ class Network:
             personal, changed = self._due_personal(now)
             if personal or due or changed:
                 self.store.save()
-            changed_views = [(self.store.schedules[i].owner_id, self.schedule_view(self.store.schedules[i]))
-                             for i in changed if i in self.store.schedules]
-        for owner, view in changed_views:
-            self.bus.emit("schedule.updated", user_id=owner, schedule=view)
+            changed_notes = [n for i in changed if i in self.store.schedules
+                             for n in self._routine_notes(self.store.schedules[i])]
+        self._emit_notes(changed_notes)
         for pid, name, key in due:
             msg = self._fire_trigger(pid, name, key, {})
             with self._lock:
@@ -3203,10 +3217,11 @@ class Network:
             if op == "chat.read":
                 conv = self._project_chat(g)
                 limit = max(1, min(int(args.get("limit") or 50), 200))
-                public = [x for x in conv.messages if not x.audience and x.role in ("user", "agent", "event")]
+                public = [x for x in conv.messages if not x.audience and x.role in ("user", "agent", "event", "routine")]
                 return [{"id": x.id, "role": x.role, "text": x.text, "ts": x.ts, "via": x.via,
                          "who": self._name(x.agent_id) if x.role == "agent" else
-                         self._email(x.user_id) if x.role == "user" else ""} for x in public[-limit:]]
+                         self._email(x.user_id) if x.role == "user" else
+                         f"定时任务「{(x.routine or {}).get('title', '')}」" if x.role == "routine" else ""} for x in public[-limit:]]
             if op == "requests.read":
                 return [self.request_card(r, actor) for r in self.store.requests.values()
                         if r.project_id == g.id and self.can_see_request(r, actor)]
@@ -3788,8 +3803,9 @@ class Network:
         """这个人在项目里的会话（含已归档的），最近的在前。"""
         with self._lock:
             g = self.visible_project(project_id, actor)
-            mine = [c for c in self.store.conversations.values() if c.kind == "session" and c.project_id == g.id
-                    and (actor is None or c.owner_id == actor)]
+            mine = [c for c in self.store.conversations.values() if c.project_id == g.id
+                    and ((c.kind == "session" and (actor is None or c.owner_id == actor))
+                         or (c.kind == "routine" and self.can_see_conv(c, actor)))]
             return [self.conversation_view(c, actor) for c in sorted(mine, key=lambda c: -c.updated_at)]
 
     def update_session(self, conv_id: str, title: str | None = None, archived: bool | None = None,
@@ -3853,7 +3869,7 @@ class Network:
         reqs = sorted((r for r in self.store.requests.values() if r.project_id == g.id
                        and r.status in ("in_progress", "in_review") and self.can_see_request(r, owner)),
                       key=lambda r: r.created_at)[-SESSION_REQUESTS:]
-        msgs = [m for m in (chat.messages if chat else []) if m.role in ("user", "agent", "event")
+        msgs = [m for m in (chat.messages if chat else []) if m.role in ("user", "agent", "event", "routine")
                 and self.can_see_message(m, owner)][-SESSION_MESSAGES:]
         return format_session_state(g, members, reqs, msgs, self._name, self._email)
 
@@ -3879,7 +3895,7 @@ class Network:
             return "limit 写一个数字（1–50）", True
         with self._lock:
             chat = self._project_chat_of(g.id)
-            msgs = [m for m in (chat.messages if chat else []) if m.role in ("user", "agent", "event")
+            msgs = [m for m in (chat.messages if chat else []) if m.role in ("user", "agent", "event", "routine")
                     and self.can_see_message(m, owner) and (not query or query.lower() in m.text.lower())]
             if not msgs:
                 return "群聊里没有符合条件的消息。", False
@@ -4015,7 +4031,7 @@ class Network:
                            and r.status in ("in_progress", "in_review") and self.can_see_request(r, owner)),
                           key=lambda r: r.created_at)[-HOME_REQUESTS:]
             chat = chats.get(g.id)
-            msgs = [m for m in (chat.messages if chat else []) if m.role in ("user", "agent", "event")
+            msgs = [m for m in (chat.messages if chat else []) if m.role in ("user", "agent", "event", "routine")
                     and self.can_see_message(m, owner)][-HOME_MESSAGES:]
             sections[kind_of(g.id)].append((g, reqs, msgs))
         internal = format_home_state(False, lines["internal"], sections["internal"], self._name, self._email)
@@ -4695,7 +4711,8 @@ class Network:
         title, instruction = title.strip()[:60], instruction.strip()[:2000]
         if not title or not instruction:
             raise NetworkError("title 与 instruction 不能为空")
-        if sum(1 for x in self.store.schedules.values() if x.owner_id == owner) >= self.limits.max_schedules:
+        if sum(1 for x in self.store.schedules.values() if x.owner_id == owner and x.scope != "project") \
+                >= self.limits.max_schedules:
             raise NetworkError(f"每人最多 {self.limits.max_schedules} 个定时：先删掉一些")
         a = self.store.agents.get(agent_id)
         if a is None or a.owner_id != owner:
@@ -4750,12 +4767,14 @@ class Network:
 
     def schedules(self, actor: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
-            mine = [s for s in self.store.schedules.values() if actor is None or s.owner_id == actor]
+            mine = [s for s in self.store.schedules.values() if s.scope != "project"
+                    and (actor is None or s.owner_id == actor)]
             return [self.schedule_view(s) for s in sorted(mine, key=lambda s: s.created_at)]
 
     def _own_schedule(self, schedule_id: str, actor: str | None) -> Schedule:
         s = self.store.schedules.get(schedule_id)
-        self._check(s is not None and (actor is None or s.owner_id == actor), f"schedule {schedule_id}")
+        self._check(s is not None and s.scope != "project" and (actor is None or s.owner_id == actor),
+                    f"schedule {schedule_id}")
         return s
 
     def _flush_convs(self) -> None:
@@ -4839,6 +4858,37 @@ class Network:
 
     def _apply_schedule_changes(self, s: Schedule, changes: dict[str, Any]) -> None:
         """调用方持有锁。update_schedule 的校验与改写；抛 NetworkError 时由调用方整体撤回。"""
+        content, title, instruction, end_at = self._apply_time_changes(s, changes)
+        agent_id = str(changes.get("agent_id") or s.agent_id)
+        a = self.store.agents.get(agent_id)
+        if a is None or a.owner_id != s.owner_id:
+            raise NetworkError("执行的 Agent 要是你自己的 Agent")
+        conv_choice = str(changes.get("conversation") or "")
+        if conv_choice == "keep" and agent_id != s.agent_id:  # 原来的会话是和旧 Agent 的私聊，留不住
+            conv_choice = ""
+        if agent_id != s.agent_id and not conv_choice:  # 推送会话是和旧 Agent 的私聊，换不了对象：跟着换
+            conv_choice = "new" if s.conversation_id else "main"
+        if conv_choice:
+            conv_id = self._schedule_conv(s.owner_id, a, conv_choice, title, s.id, s.conversation_id)
+            if conv_id != s.conversation_id:
+                s.conversation_id, content = conv_id, True
+        if agent_id != s.agent_id:
+            s.agent_id, content = agent_id, True
+        self._finish_changes(s, changes, content, title, instruction, end_at)
+
+    def _finish_changes(self, s: Schedule, changes: dict[str, Any], content: bool, title: str, instruction: str,
+                        end_at: float | None) -> None:
+        """调用方持有锁。名字、指令、结束时间落到定时上；改了内容 revision + 1；最后按 enabled 开关。"""
+        if (title, instruction, end_at) != (s.title, s.instruction, s.end_at):
+            s.title, s.instruction, s.end_at, content = title, instruction, end_at, True
+        if content:
+            s.revision += 1
+        if "enabled" in changes and changes["enabled"] is not None:
+            self._set_enabled(s, bool(changes["enabled"]))
+
+    def _apply_time_changes(self, s: Schedule, changes: dict[str, Any]) -> tuple[bool, str, str, float | None]:
+        """调用方持有锁。校验名字、指令、时间、时区、结束时间；时间变了就改到定时上（从现在这一刻算起）。
+        返回（时间改没改, 名字, 指令, 结束时间）：名字、指令、结束时间由 _finish_changes 最后再落。"""
         now = time.time()
         content = False
         title = str(changes["title"]).strip()[:60] if "title" in changes else s.title
@@ -4873,27 +4923,7 @@ class Network:
             if s.paused_reason == "ended" and "enabled" not in changes:
                 s.enabled, s.paused_reason = True, ""
             content = True
-        agent_id = str(changes.get("agent_id") or s.agent_id)
-        a = self.store.agents.get(agent_id)
-        if a is None or a.owner_id != s.owner_id:
-            raise NetworkError("执行的 Agent 要是你自己的 Agent")
-        conv_choice = str(changes.get("conversation") or "")
-        if conv_choice == "keep" and agent_id != s.agent_id:  # 原来的会话是和旧 Agent 的私聊，留不住
-            conv_choice = ""
-        if agent_id != s.agent_id and not conv_choice:  # 推送会话是和旧 Agent 的私聊，换不了对象：跟着换
-            conv_choice = "new" if s.conversation_id else "main"
-        if conv_choice:
-            conv_id = self._schedule_conv(s.owner_id, a, conv_choice, title, s.id, s.conversation_id)
-            if conv_id != s.conversation_id:
-                s.conversation_id, content = conv_id, True
-        if agent_id != s.agent_id:
-            s.agent_id, content = agent_id, True
-        if (title, instruction, end_at) != (s.title, s.instruction, s.end_at):
-            s.title, s.instruction, s.end_at, content = title, instruction, end_at, True
-        if content:
-            s.revision += 1
-        if "enabled" in changes and changes["enabled"] is not None:
-            self._set_enabled(s, bool(changes["enabled"]))
+        return content, title, instruction, end_at
 
     def _set_enabled(self, s: Schedule, enabled: bool) -> None:
         """调用方持有锁。"""
@@ -4901,7 +4931,9 @@ class Network:
             raise NetworkError("一次性的定时已经到过点了：改一个新的时间，或者新建一个")
         if enabled and s.end_at is not None and s.end_at <= time.time():
             raise NetworkError("已经过了结束时间：先改结束时间")
-        if enabled and s.conversation_id and self._schedule_target(s) is None:
+        if enabled and s.scope == "project":
+            self._routine_ready(s)
+        elif enabled and s.conversation_id and self._schedule_target(s) is None:
             raise NetworkError("推送会话已经不在了：先选一个推送会话")
         if enabled and not s.enabled and s.cron:  # 停用期间的到点不算错过：从现在这一刻算起
             s.last_due = time.time()
@@ -4909,6 +4941,22 @@ class Network:
         s.paused_reason = "" if enabled else "user"
         if enabled:
             s.failures, s.error = 0, ""
+
+    def _routine_ready(self, s: Schedule) -> None:
+        """调用方持有锁。项目定时打开前：推送人、执行者、推送会话都还在（第 7 节的修复做完了）。"""
+        g = self.store.projects.get(s.project_id)
+        if g is None:
+            raise NetworkError("项目已经不在了")
+        if not self._routine_viewers(s):
+            raise NetworkError("推送人都不在项目里了：先选推送人")
+        if s.agent_id and s.agent_id in s.excluded_agents:
+            raise NetworkError(f"{self._name(s.agent_id)} 的所有者暂停了它：换一个执行者，或请所有者放回来")
+        if s.agent_id and s.agent_id not in g.member_ids:
+            raise NetworkError(f"{self._name(s.agent_id)} 已经不在项目里：先换一个执行者")
+        if s.role and s.role not in g.roles:
+            raise NetworkError("执行的角色已经被删掉：先换一个执行者")
+        if self._routine_target(s) is None:
+            raise NetworkError("推送会话已经不在了：先选一个推送会话")
 
     def set_schedule_enabled(self, schedule_id: str, enabled: bool, actor: str | None = None) -> Schedule:
         with self._lock:
@@ -4980,7 +5028,7 @@ class Network:
         sid = str(args.get("schedule_id", "")).strip()
         with self._lock:
             s = self.store.schedules.get(sid)
-            if s is None or s.owner_id != conv.owner_id:
+            if s is None or s.owner_id != conv.owner_id or s.scope == "project":
                 return f"你的所有者没有定时 {sid}：用 list_schedules 看有哪些", True
         self.delete_schedule(sid, actor=conv.owner_id)
         with self._lock:
@@ -4988,6 +5036,431 @@ class Network:
             self.store.save()
         self.bus.emit("message.added", conversation_id=conv.id, message=_msg(m))
         return f"已取消定时「{s.title}」。", False
+
+    # ---- 项目定时（docs/scheduled-tasks.md R2）：执行者是项目里的一个 Agent 或一个角色，结果推给推送人（不变量 29） ----
+    def _routine_viewers(self, s: Schedule) -> list[str]:
+        """调用方持有锁。推送人：个人定时是主人；项目定时是固定名单（只算现在还是参与者的），没定名单就是全体参与者。"""
+        if s.scope != "project":
+            return [s.owner_id]
+        g = self.store.projects.get(s.project_id)
+        if g is None:
+            return []
+        people = g.people
+        return list(people) if s.recipients is None else [u for u in s.recipients if u in people]
+
+    def _conv_viewers(self, c: Conversation) -> list[str]:
+        """调用方持有锁。定时会话谁能看：定时在时是它现在的推送人，定时删了以后是删时的推送人（会话归档、只读）。"""
+        s = self.store.schedules.get(c.routine_id) if c.routine_id else None
+        if s is not None and s.scope == "project":
+            return self._routine_viewers(s)
+        return list(c.viewers)
+
+    def _routine_executors(self, s: Schedule) -> list[str]:
+        """调用方持有锁。这一刻要叫的 Agent：一个 Agent（还在项目里、没被所有者拿掉），或角色当时的成员 ∩ 项目成员 − 被拿掉的。"""
+        if s.scope != "project":
+            return [s.agent_id] if s.agent_id in self.store.agents else []
+        g = self.store.projects.get(s.project_id)
+        if g is None:
+            return []
+        if s.agent_id:
+            ok = s.agent_id in g.member_ids and s.agent_id in self.store.agents and s.agent_id not in s.excluded_agents
+            return [s.agent_id] if ok else []
+        role = g.roles.get(s.role) or {}
+        return [x for x in role.get("members", []) if x in g.member_ids and x in self.store.agents
+                and x not in s.excluded_agents]
+
+    def _routine_candidates(self, s: Schedule) -> list[str]:
+        """调用方持有锁。会被这个定时叫到的 Agent，含被所有者拿掉的（他据此看得到、放得回来）。"""
+        if s.scope != "project":
+            return [s.agent_id]
+        g = self.store.projects.get(s.project_id)
+        if g is None:
+            return []
+        if s.agent_id:
+            return [s.agent_id]
+        role = g.roles.get(s.role) or {}
+        return [x for x in role.get("members", []) if x in g.member_ids]
+
+    def _can_see_routine(self, s: Schedule, actor: str | None) -> bool:
+        """第 6 节“看”：个人定时是主人；项目定时是项目参与者（推送会话另按推送人算）。"""
+        if actor is None:
+            return True
+        if s.scope != "project":
+            return s.owner_id == actor
+        g = self.store.projects.get(s.project_id)
+        return g is not None and actor in g.people
+
+    def _can_manage_routine(self, s: Schedule, actor: str | None) -> bool:
+        """第 6 节“改、停、删、现在跑一次”：个人定时是主人；项目定时是推送人与主持人。创建人只是记录。"""
+        if actor is None:
+            return True
+        if s.scope != "project":
+            return s.owner_id == actor
+        g = self.store.projects.get(s.project_id)
+        return g is not None and (actor == g.owner_id or actor in self._routine_viewers(s))
+
+    def _routine(self, routine_id: str, actor: str | None, manage: bool = False) -> Schedule:
+        """调用方持有锁。看不到的 404；看得到、管不了的 409（带原因）。"""
+        s = self.store.schedules.get(routine_id)
+        self._check(s is not None and self._can_see_routine(s, actor), f"routine {routine_id}")
+        if manage and not self._can_manage_routine(s, actor):
+            raise NetworkError("只有推送人和主持人能改、停、删这个定时，或现在跑一次")
+        return s
+
+    def _routine_notes(self, s: Schedule) -> list[tuple[str, dict[str, Any]]]:
+        """调用方持有锁。定时变了要发的事件：个人定时照发 schedule.updated（结构不变）；项目定时发 routine.updated，
+        _event_view 按看的人现算视图。"""
+        if s.scope != "project":
+            return [("schedule.updated", {"user_id": s.owner_id, "schedule": self.schedule_view(s)})]
+        return [("routine.updated", {"routine_id": s.id, "project_id": s.project_id})]
+
+    def _emit_notes(self, notes: list[tuple[str, dict[str, Any]]]) -> None:
+        for ev, data in notes:
+            self.bus.emit(ev, **data)
+
+    def _routine_event(self, s: Schedule, text: str) -> Conversation | None:
+        """调用方持有锁。项目定时的改动、暂停写进群聊（第 6、7 节）；返回群聊，调用方锁外发 conversation.updated。"""
+        g = self.store.projects.get(s.project_id)
+        if g is None:
+            return None
+        self._people_event(g, text)
+        return self._project_chat_of(g.id)
+
+    def _routine_target(self, s: Schedule) -> Conversation | None:
+        """调用方持有锁。项目定时的推送会话：还在、没归档、还在这个项目里；是项目会话的，推送人还只有它的主人一个。"""
+        conv = self.store.conversations.get(s.conversation_id)
+        if conv is None or conv.archived or conv.project_id != s.project_id:
+            return None
+        if conv.kind == "session" and self._routine_viewers(s) != [conv.owner_id]:
+            return None
+        return conv
+
+    def routine_view(self, s: Schedule, actor: str | None = None) -> dict[str, Any]:
+        """调用方持有锁。个人定时就是 schedule_view；项目定时加上项目、执行者、推送人、推送会话（只有推送人点得开）。"""
+        if s.scope != "project":
+            return {**self.schedule_view(s), "can_manage": True}
+        g = self.store.projects.get(s.project_id)
+        conv = self._routine_target(s)
+        stored = self.store.conversations.get(s.conversation_id)
+        viewers = self._routine_viewers(s)
+        runs = self.store.runs_of(s.id)
+        role = (g.roles.get(s.role) if g is not None and s.role else None) or {}
+        cands = self._routine_candidates(s)
+        exec_now = set(self._routine_executors(s))
+        mine = [x for x in cands if actor is not None and (a := self.store.agents.get(x)) is not None and a.owner_id == actor]
+        return {**s.to_dict(), "when": _when_text(s), "next_run_at": self.next_run(s),
+                "project_name": g.name if g else "",
+                "agent_name": self._name(s.agent_id) if s.agent_id else "",
+                "role_name": role.get("name", s.role) if s.role else "",
+                "executors": [{"id": x, "name": self._name(x), "owner": self._email(getattr(self.store.agents.get(x), "owner_id", None)),
+                               "participating": x in exec_now} for x in cands],
+                "recipients_view": "all" if s.recipients is None else [self._email(u) for u in viewers],
+                "viewers": viewers,
+                "conversation": {"id": s.conversation_id, "kind": stored.kind if stored else "",
+                                 "title": stored.title if stored else "", "missing": conv is None,
+                                 "can_open": bool(conv) and (conv.kind == "project" or actor is None or actor in viewers)},
+                "last_run": runs[-1].to_dict() if runs and (actor is None or self._sees_runs(s, actor)) else None,
+                "can_manage": self._can_manage_routine(s, actor), "my_agents": mine,
+                "by": f"{self._email(s.owner_id)} 建的"}
+
+    def _sees_runs(self, s: Schedule, actor: str | None) -> bool:
+        """调用方持有锁。执行记录只给推送人、主持人与执行 Agent 的所有者（11.2）。"""
+        if actor is None or self._can_manage_routine(s, actor):
+            return True
+        return any((a := self.store.agents.get(x)) is not None and a.owner_id == actor for x in self._routine_candidates(s))
+
+    def routines(self, actor: str | None, scope: str = "", project_id: str = "", filter: str = "") -> list[dict[str, Any]]:
+        """“定时任务”的列表：我的个人定时与我参与的项目的定时。filter：mine（个人）| inbox（推送给我）|
+        my_agents（会唤醒我的 Agent 的）| paused。"""
+        with self._lock:
+            out = []
+            for s in sorted(self.store.schedules.values(), key=lambda s: s.created_at):
+                if not self._can_see_routine(s, actor) or (scope and s.scope != scope) \
+                        or (project_id and s.project_id != project_id):
+                    continue
+                if filter == "mine" and s.scope == "project":
+                    continue
+                if filter == "inbox" and actor not in self._routine_viewers(s):
+                    continue
+                if filter == "my_agents" and not any((a := self.store.agents.get(x)) is not None and a.owner_id == actor
+                                                     for x in self._routine_candidates(s)):
+                    continue
+                if filter == "paused" and s.enabled:
+                    continue
+                out.append(self.routine_view(s, actor))
+            return out
+
+    def routine(self, routine_id: str, actor: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            return self.routine_view(self._routine(routine_id, actor), actor)
+
+    def _routine_recipients(self, g: Project, recipients: Any) -> list[str] | None:
+        """调用方持有锁。"all" / None = 全体参与者；否则是一个或多个现在的参与者（用户 id 或邮箱）。"""
+        if recipients is None or recipients == "all":
+            return None
+        if not isinstance(recipients, list) or not recipients:
+            raise NetworkError("推送人写 all（全体参与者），或一个或多个参与者")
+        out: list[str] = []
+        for r in recipients:
+            r = str(r).strip()
+            uid = r if r in self.store.users else next((u.id for u in self.store.users.values() if u.email == r.lower()), "")
+            if uid not in g.people:
+                raise NetworkError(f"推送人只能是这个项目现在的参与者：{r} 不是")
+            if uid not in out:
+                out.append(uid)
+        return out
+
+    def _routine_executor(self, g: Project, agent_id: str, role: str) -> tuple[str, str]:
+        """调用方持有锁。执行者：项目里的一个 Agent 成员（共享项目里可以是别的参与者的），或一个角色，二选一。"""
+        agent_id, role = (agent_id or "").strip(), (role or "").strip()
+        if bool(agent_id) == bool(role):
+            raise NetworkError("执行者 agent_id（项目里的一个 Agent）与 role（一个角色）二选一")
+        if agent_id:
+            agent_id = self._member_ref(g, agent_id) if agent_id not in g.member_ids else agent_id
+            if agent_id not in g.member_ids:
+                raise NetworkError("执行的 Agent 要是这个项目的成员")
+            return agent_id, ""
+        if role not in g.roles:
+            key = next((k for k, r in g.roles.items() if r.get("name") == role), "")
+            if not key:
+                raise NetworkError(f"项目里没有角色「{role}」")
+            role = key
+        return "", role
+
+    def _routine_conv(self, s: Schedule, g: Project, choice: str, actor: str) -> str:
+        """调用方持有锁。项目定时的推送会话（4.2）：new = 新开一个定时会话（默认）；chat = 群聊；
+        或一个已有的项目会话（只有推送人正好是它的主人一个人时）；keep = 不变。返回会话 id。"""
+        choice = (choice or "new").strip()
+        if choice == "keep":
+            return s.conversation_id
+        if choice == "chat":
+            return self._project_chat(g).id
+        if choice == "new":
+            conv = Conversation(id=new_id("conv"), kind="routine", project_id=g.id, agent_id=s.agent_id or None,
+                                title=f"定时：{s.title}"[:120], owner_id=actor, routine_id=s.id)
+            self.store.conversations[conv.id] = conv
+            self._pending_convs.append(conv)
+            return conv.id
+        conv = self.store.conversations.get(choice)
+        if conv is not None and conv.kind == "routine" and conv.routine_id == s.id and not conv.archived:
+            return conv.id
+        if conv is not None and conv.kind == "project" and conv.project_id == g.id and not conv.archived:
+            return conv.id
+        if conv is None or conv.kind != "session" or conv.project_id != g.id or conv.archived:
+            raise NetworkError("推送会话写 new（新开一个定时会话）、chat（群聊），或这个项目里的一个项目会话")
+        if self._routine_viewers(s) != [conv.owner_id] or s.recipients is None:
+            raise NetworkError("项目会话只给它的主人看：只有推送人正好是它的主人一个人时能选（不变量 18）")
+        return conv.id
+
+    def create_routine(self, actor: str, title: str, instruction: str, *, project_id: str = "", cron: str = "",
+                       at: float | None = None, after_minutes: int | None = None, tz: str | None = None,
+                       end_at: float | None = None, agent_id: str | None = None, role: str = "",
+                       recipients: Any = None, conversation: str = "new") -> dict[str, Any]:
+        """建一个定时：没给项目是个人定时（同 create_schedule，不能选角色）；给了项目是项目定时，项目参与者都能建。"""
+        if not project_id:
+            if role:
+                raise NetworkError("个人定时不能选角色：角色是项目里的")
+            if recipients not in (None, "all"):
+                raise NetworkError("个人定时只推给你自己")
+            view = self.create_schedule(actor, title, instruction, cron=cron, at=at, after_minutes=after_minutes,
+                                        tz=tz, end_at=end_at, agent_id=agent_id, conversation=conversation)
+            return {**view, "can_manage": True}
+        with self._lock:
+            g = self.visible_project(project_id, actor)
+            title, instruction = title.strip()[:60], instruction.strip()[:2000]
+            if not title or not instruction:
+                raise NetworkError("title 与 instruction 不能为空")
+            if sum(1 for x in self.store.schedules.values() if x.project_id == g.id) >= self.limits.max_schedules:
+                raise NetworkError(f"每个项目最多 {self.limits.max_schedules} 个定时：先删掉一些")
+            aid, role = self._routine_executor(g, agent_id or "", role)
+            if tz is None:
+                tz = self._user_tz(actor)
+            now = time.time()
+            cron, at = self._schedule_time(cron, at, after_minutes, tz, end_at, now)
+            s = Schedule(id=new_id("sched"), owner_id=actor, agent_id=aid, title=title, instruction=instruction,
+                         cron=cron, at=at, tz=(tz or "").strip(), end_at=end_at, scope="project", project_id=g.id,
+                         role=role, recipients=self._routine_recipients(g, recipients), created_by="user",
+                         created_at=now, last_due=now if cron else None)
+            pending = len(self._pending_convs)
+            try:
+                s.conversation_id = self._routine_conv(s, g, conversation, actor)
+            except NetworkError:
+                del self._pending_convs[pending:]
+                raise
+            self.store.schedules[s.id] = s
+            chat = self._routine_event(s, f"{self._email(actor)} 新建了定时任务「{s.title}」：{_when_text(s)}")
+            self.store.save()
+            view, notes = self.routine_view(s, actor), self._routine_notes(s)
+        self._flush_convs()
+        self._emit_notes(notes)
+        if chat is not None:
+            self.bus.emit("conversation.updated", conversation=chat.to_dict(full=False))
+        return view
+
+    def update_routine(self, routine_id: str, changes: dict[str, Any], actor: str | None = None) -> dict[str, Any]:
+        """改一个定时（第 6 节）：个人定时同 update_schedule；项目定时推送人与主持人能改，可写字段另有
+        agent_id / role（二选一）、recipients（all 或名单）、conversation（new / chat / 项目会话 id / keep）。"""
+        with self._lock:
+            s = self._routine(routine_id, actor, manage=True)
+        if s.scope != "project":
+            return {**self.update_schedule(routine_id, changes, actor=actor), "can_manage": True}
+        changes = {k: v for k, v in changes.items() if v is not None or k == "end_at"}
+        with self._lock:
+            s = self._routine(routine_id, actor, manage=True)
+            old, convs_before, pending_before = dc_replace(s), set(self.store.conversations), len(self._pending_convs)
+            try:
+                what = self._apply_project_changes(s, changes, actor or s.owner_id)
+            except NetworkError:
+                s.__dict__.update(old.__dict__)
+                for cid in set(self.store.conversations) - convs_before:
+                    del self.store.conversations[cid]
+                del self._pending_convs[pending_before:]
+                raise
+            chat = self._routine_event(s, f"{self._email(actor) if actor else '管理员'} 改了定时任务「{s.title}」：{what}") \
+                if what else None
+            self.store.save()
+            view, notes = self.routine_view(s, actor), self._routine_notes(s)
+        self._flush_convs()
+        self._emit_notes(notes)
+        if chat is not None:
+            self.bus.emit("conversation.updated", conversation=chat.to_dict(full=False))
+        return view
+
+    def _apply_project_changes(self, s: Schedule, changes: dict[str, Any], actor: str) -> str:
+        """调用方持有锁。项目定时的校验与改写；抛 NetworkError 时由调用方整体撤回。返回给群聊事件的“改了什么”。"""
+        g = self.store.projects[s.project_id]
+        what: list[str] = []
+        before = (s.title, s.instruction, s.cron, s.at, s.tz, s.end_at)
+        content, title, instruction, end_at = self._apply_time_changes(s, changes)
+        if content:
+            what.append("时间")
+        fixed: set[str] = set()  # 这次改动修好了哪些暂停原因
+        if "agent_id" in changes or "role" in changes:
+            aid, role = self._routine_executor(g, str(changes.get("agent_id") or ""), str(changes.get("role") or ""))
+            if (aid, role) != (s.agent_id, s.role):
+                s.agent_id, s.role, s.excluded_agents, content = aid, role, [], True
+                what.append("执行者")
+                fixed |= {"agent_gone", "role_gone", "agent_paused"}
+                conv = self.store.conversations.get(s.conversation_id)
+                if conv is not None and conv.kind == "routine":  # 换执行者不换会话：没 @ 时默认回答的跟着换
+                    conv.agent_id = aid or None
+        if "recipients" in changes:
+            rec = self._routine_recipients(g, changes["recipients"])
+            if rec != s.recipients:
+                s.recipients, content = rec, True
+                what.append("推送人")
+                fixed.add("no_recipients")
+        if changes.get("conversation"):
+            cid = self._routine_conv(s, g, str(changes["conversation"]), actor)
+            if cid != s.conversation_id:
+                old = self.store.conversations.get(s.conversation_id)
+                if old is not None and old.kind == "routine" and old.routine_id == s.id:  # 换下来的定时会话归档
+                    old.archived, old.viewers = True, self._routine_viewers(s)
+                s.conversation_id, content = cid, True
+                what.append("推送会话")
+                fixed.add("conversation_gone")
+        elif "recipients" in changes and s.conversation_id:
+            conv = self.store.conversations.get(s.conversation_id)
+            if conv is not None and conv.kind == "session" and self._routine_viewers(s) != [conv.owner_id]:
+                raise NetworkError("推送会话是一个项目会话，只给它的主人看：推送人只能是他一个；要推给别人先换推送会话")
+        if (title, instruction) != before[:2]:
+            what.append("名字或指令")
+        if end_at != before[5]:
+            what.append("结束时间")
+        self._finish_changes(s, changes, content, title, instruction, end_at)
+        if not s.enabled and s.paused_reason in fixed and "enabled" not in changes:  # 修好了：恢复（第 7 节）
+            try:
+                self._set_enabled(s, True)
+            except NetworkError:  # 还有别的没修好（比如推送会话也不在了）：改动照存，定时仍停着
+                pass
+        if "enabled" in changes:
+            what.append("启用" if s.enabled else "停用")
+        return "、".join(dict.fromkeys(what))
+
+    def set_routine_enabled(self, routine_id: str, enabled: bool, actor: str | None = None) -> dict[str, Any]:
+        return self.update_routine(routine_id, {"enabled": enabled}, actor=actor)
+
+    def delete_routine(self, routine_id: str, actor: str | None = None) -> None:
+        """删一个定时：项目定时的定时会话归档为只读（之后可以删），看的人定在删时的推送人。"""
+        with self._lock:
+            s = self._routine(routine_id, actor, manage=True)
+        if s.scope != "project":
+            self.delete_schedule(routine_id, actor=actor)
+            return
+        with self._lock:
+            g = self.store.projects.get(s.project_id)
+            users = sorted(set(self._routine_viewers(s)) | set(g.people if g is not None else ()))
+            convs = self._drop_routine(s)
+            chat = self._routine_event(s, f"{self._email(actor) if actor else '管理员'} 删除了定时任务「{s.title}」")
+            self.store.save()
+        for c in convs:
+            self.bus.emit("conversation.updated", conversation=c.to_dict(full=False))
+        self.bus.emit("routine.updated", routine_id=s.id, deleted=True, users=users)
+        if chat is not None:
+            self.bus.emit("conversation.updated", conversation=chat.to_dict(full=False))
+
+    def _drop_routine(self, s: Schedule) -> list[Conversation]:
+        """调用方持有锁。删掉一个项目定时：它的定时会话归档、记下当时的推送人；执行记录一并删。"""
+        viewers = self._routine_viewers(s)
+        convs = [c for c in self.store.conversations.values() if c.kind == "routine" and c.routine_id == s.id]
+        for c in convs:
+            c.archived, c.viewers = True, viewers
+        del self.store.schedules[s.id]
+        self.store.drop_runs(s.id)
+        return convs
+
+    def routine_runs(self, routine_id: str, actor: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            s = self._routine(routine_id, actor)
+            if not self._sees_runs(s, actor):
+                raise NetworkError("执行记录只给推送人、主持人和执行 Agent 的所有者看")
+            runs = self.store.runs_of(s.id)[::-1]
+            return [r.to_dict() for r in runs[:max(1, min(int(limit), ROUTINE_RUNS_KEPT))]]
+
+    def run_routine_now(self, routine_id: str, actor: str | None = None) -> dict[str, Any]:
+        """现在跑一次：不改下次到点，记一条 scheduled_for = 现在的执行记录。停用的也能跑一次。"""
+        with self._lock:
+            s = self._routine(routine_id, actor, manage=True)
+        self._fire_schedule(s.id)
+        with self._lock:
+            runs = self.store.runs_of(s.id)
+            return runs[-1].to_dict() if runs else {}
+
+    def set_routine_agent(self, routine_id: str, agent_id: str, participate: bool, actor: str | None = None) -> dict[str, Any]:
+        """执行 Agent 的所有者的控制（5.3）：执行者就是他的 Agent 时，拿掉 = 暂停整个定时（agent_paused），放回 = 恢复；
+        执行者是角色时只把自己的 Agent 拿掉 / 放回，角色里其他成员照常。都在群聊记一条。"""
+        with self._lock:
+            s = self._routine(routine_id, actor)
+            a = self.store.agents.get(agent_id)
+            if s.scope != "project" or a is None or agent_id not in self._routine_candidates(s) \
+                    or (actor is not None and a.owner_id != actor):
+                raise NetworkError("只有被这个项目定时叫到的 Agent 的所有者能把它拿掉或放回")
+            who = self._email(actor) if actor else "管理员"
+            if participate:
+                s.excluded_agents = [x for x in s.excluded_agents if x != agent_id]
+                if s.agent_id == agent_id and not s.enabled and s.paused_reason == "agent_paused":
+                    self._set_enabled(s, True)
+                text = f"{who} 让 {a.name} 重新参加定时任务「{s.title}」"
+            else:
+                if agent_id not in s.excluded_agents:
+                    s.excluded_agents = [*s.excluded_agents, agent_id]
+                if s.agent_id == agent_id and s.enabled:
+                    s.enabled, s.paused_reason = False, "agent_paused"
+                text = f"{who} 让 {a.name} 不再参加定时任务「{s.title}」" + \
+                    ("，定时已暂停：推送人换一个执行者，或请所有者放回来" if s.agent_id == agent_id else "")
+            chat = self._routine_event(s, text)
+            self.store.save()
+            view, notes = self.routine_view(s, actor), self._routine_notes(s)
+        self._emit_notes(notes)
+        if chat is not None:
+            self.bus.emit("conversation.updated", conversation=chat.to_dict(full=False))
+        return view
+
+    def _routine_paused(self, s: Schedule, reason: str, text: str) -> None:
+        """调用方持有锁。失效（第 7 节）：暂停并在群聊提醒推送人怎么修。"""
+        if s.enabled or s.paused_reason != reason:
+            s.enabled, s.paused_reason = False, reason
+            self._routine_event(s, f"定时任务「{s.title}」已暂停：{text}")
 
     # ---- 到点（docs/scheduled-tasks.md 第 8 节） ----
     def _record_run(self, routine_id: str, owner: str, scheduled_for: float, **kw: Any) -> RoutineRun:
@@ -5061,6 +5534,12 @@ class Network:
     def _fire_schedule(self, schedule_id: str, scheduled_for: float | None = None, catch_up: bool = False) -> bool:
         """往定时的执行 Agent 在推送会话里的席位投一条并唤醒它。上一次叫它的那一轮还没跑完就跳过；
         席位停着（上一轮出错）、推送会话不在了就不投、计失败，连续 3 次停用并在主会话记一条。"""
+        with self._lock:
+            s = self.store.schedules.get(schedule_id)
+            if s is None:
+                return False
+        if s.scope == "project":
+            return self._fire_project(s.id, scheduled_for, catch_up)
         kick = None
         with self._lock:
             s = self.store.schedules.get(schedule_id)
@@ -5110,47 +5589,190 @@ class Network:
             self._kick("seat", kick)
         return kick is not None
 
+    def _fire_project(self, schedule_id: str, scheduled_for: float | None, catch_up: bool) -> bool:
+        """项目定时到点（4.3、5.2、第 7 节）：先查推送人、执行者、推送会话还在不在（不在就暂停或计失败）；
+        在群聊里发一条 role=routine 的定时消息（推送会话不是群聊时，推送会话里也留一条，作为这一轮的开头）；
+        往推送会话里每个叫到的 Agent 的席位各投一条、各自唤醒。重叠按（定时，Agent）跳过。"""
+        kicks: list[str] = []
+        convs: list[Conversation] = []
+        msgs: list[tuple[Conversation, Message]] = []
+        with self._lock:
+            s = self.store.schedules.get(schedule_id)
+            g = self.store.projects.get(s.project_id) if s is not None else None
+            if s is None or g is None:
+                return False
+            now = time.time()
+            due_at = now if scheduled_for is None else scheduled_for
+            run = self._record_run(s.id, s.owner_id, due_at, revision=s.revision, fired_at=now, agent_id=s.agent_id,
+                                   role=s.role, catch_up=catch_up)
+            s.last_fired = now
+            chat = self._project_chat(g)
+            reason, pause = "", ""
+            role = g.roles.get(s.role) if s.role else None
+            targets = self._routine_executors(s)
+            conv = self._routine_target(s)
+            if not self._routine_viewers(s):
+                reason, pause = "推送人都不在项目里了", "no_recipients"
+                self._routine_paused(s, pause, "推送人都离开了项目，主持人选好推送人后再打开")
+            elif s.agent_id and s.agent_id in s.excluded_agents:
+                reason, pause = f"{self._name(s.agent_id)} 的所有者暂停了它", "agent_paused"
+                self._routine_paused(s, pause, f"{reason}，推送人换一个执行者，或请所有者放回来")
+            elif s.agent_id and not targets:
+                reason, pause = f"{self._name(s.agent_id)} 已经不在项目里", "agent_gone"
+                self._routine_paused(s, pause, f"{reason}，推送人换一个执行者后再打开")
+            elif s.role and role is None:
+                reason, pause = "执行的角色已经被删掉", "role_gone"
+                self._routine_paused(s, pause, f"{reason}，推送人换一个角色或一个 Agent 后再打开")
+            elif conv is None:
+                reason, pause = "推送会话已经不在了（被归档或删除）", "conversation_gone"
+                self._routine_paused(s, pause, f"{reason}，推送人选一个推送会话，或新开一个")
+            elif not targets:
+                reason = f"角色「{(role or {}).get('name', s.role)}」现在没有成员"
+            if reason:
+                run.status, run.reason, run.finished_at = "failed", reason, now
+                if not pause:  # 角色空了：计入连续失败（5.2）；其余是暂停，不再计
+                    self._schedule_failed(s, reason)
+                else:
+                    s.error = reason
+                convs.append(chat)
+            else:
+                run.conversation_id = conv.id
+                info = {"id": s.id, "title": s.title, "run_id": run.id, "role": s.role,
+                        "role_name": (role or {}).get("name", "") if role else "",
+                        "conversation_id": conv.id,
+                        "recipients": "all" if s.recipients is None else self._routine_viewers(s), "results": {}}
+                text = " ".join(f"@{self._name(x)}" for x in targets) + f" {s.instruction}"
+                m = Message(id=new_id("msg"), role="routine", text=text, mentions=list(targets), routine=info)
+                chat.messages.append(m)
+                chat.updated_at = now
+                run.chat_message_id = m.id
+                msgs.append((chat, m))
+                if conv.id != chat.id:  # 推送会话里也有一条，作为这一轮的开头（不折叠）
+                    m2 = Message(id=new_id("msg"), role="routine", text=text, mentions=list(targets), routine=dict(info))
+                    conv.messages.append(m2)
+                    conv.updated_at = now
+                    msgs.append((conv, m2))
+                results: list[dict[str, Any]] = []
+                for aid in targets:
+                    seat = self._seat(conv, aid)
+                    sid = seat_id(conv.id, aid)
+                    pending = any(it.get("kind") == "schedule" and it.get("schedule_id") == s.id for it in seat.inbox)
+                    running = any((r := self.store.routine_runs.get(x)) is not None and r.routine_id == s.id
+                                  for x in self._seat_runs.get(sid, ()))
+                    if pending or running:
+                        results.append({"agent_id": aid, "status": "skipped", "reason": "上一次还在跑"})
+                    elif seat.blocked:
+                        results.append({"agent_id": aid, "status": "failed",
+                                        "reason": f"{self._name(aid)} 上一轮出错停着，等推送人让它继续"})
+                    else:
+                        seat.inbox.append({"kind": "schedule", "schedule_id": s.id, "run_id": run.id})
+                        results.append({"agent_id": aid, "status": "delivered", "reason": ""})
+                        kicks.append(sid)
+                run.targets = results
+                m.routine = {**info, "results": {t["agent_id"]: t["status"] for t in results if t["status"] != "delivered"}}
+                if kicks:
+                    run.status = "delivered"
+                    s.error = ""
+                elif all(t["status"] == "skipped" for t in results):
+                    run.status, run.reason, run.finished_at = "skipped", "上一次还在跑", now
+                else:
+                    run.status, run.finished_at = "failed", now
+                    run.reason = "；".join(t["reason"] for t in results if t["status"] == "failed")[:300]
+                    self._schedule_failed(s, run.reason)
+            self.store.save()
+            notes = self._routine_notes(s)
+        for c, m in msgs:
+            self.bus.emit("message.added", conversation_id=c.id, message=_msg(m))
+        for c in {c.id: c for c in [*convs, *(c for c, _ in msgs)]}.values():
+            self.bus.emit("conversation.updated", conversation=c.to_dict(full=False))
+        self._emit_notes(notes)
+        for sid in kicks:
+            self._kick("seat", sid)
+        return bool(kicks)
+
     def _close_seat_runs(self, sid: str) -> None:
         """一轮结束（不管怎么结束的）：这一轮的定时执行记录还停在 delivered 的，记为出错，不再算“上一次还在跑”。"""
+        agent_id = sid.partition("/")[2]
         with self._lock:
             left = [rid for rid in self._seat_runs.pop(sid, ())
-                    if (r := self.store.routine_runs.get(rid)) is not None and r.status == "delivered"]
+                    if (r := self.store.routine_runs.get(rid)) is not None and r.status == "delivered"
+                    and (not r.targets or any(t["agent_id"] == agent_id and t["status"] == "delivered" for t in r.targets))]
         if left:
             self._finish_schedule_runs([{"kind": "schedule", "run_id": rid} for rid in left], "error",
-                                       "这一轮没有正常结束")
+                                       "这一轮没有正常结束", agent_id=agent_id)
 
     def _schedule_failed(self, s: Schedule, error: str) -> None:
         """调用方持有锁。连续失败计数，到 3 次停用并在主会话记一条。"""
         s.failures, s.error = s.failures + 1, error
         if s.failures >= 3 and s.enabled:
             s.enabled, s.paused_reason = False, "failures"
-            if (home := self._dm_of(s.agent_id, s.owner_id)) is not None:
+            if s.scope == "project":
+                self._routine_event(s, f"定时任务「{s.title}」连续 3 次没成功（{s.error}），已暂停：推送人看看原因再打开")
+            elif (home := self._dm_of(s.agent_id, s.owner_id)) is not None:
                 self._home_event(home, f"定时「{s.title}」连续 3 次没成功（{s.error}），已停用")
 
-    def _finish_schedule_runs(self, items: list[dict[str, Any]], status: str, error: str = "") -> None:
-        """一轮结束：回填这一轮送来的定时的执行记录（done / nothing_new / error）。出错计入连续失败，成功清零。"""
+    def _finish_schedule_runs(self, items: list[dict[str, Any]], status: str, error: str = "",
+                              agent_id: str = "") -> None:
+        """一轮结束：回填这一轮送来的定时的执行记录（done / nothing_new / error / stopped）。出错计入连续失败，成功清零。
+        项目定时按 Agent 分开记（agent_id 是这一轮的 Agent）：叫到的都结束了才定这次的总状态、计一次失败或清零；
+        群聊里那条定时消息跟着标上每个 Agent 的结果（NOTHING_NEW 的标“没有新情况”）。"""
         ids = [it.get("run_id") for it in items if it.get("kind") == "schedule" and it.get("run_id")]
         if not ids:
             return
-        views = []
+        notes: list[tuple[str, dict[str, Any]]] = []
+        convs: list[Conversation] = []
         with self._lock:
+            now = time.time()
             for rid in ids:
                 run = self.store.routine_runs.get(rid)
                 if run is None:
                     continue
-                run.status, run.finished_at = status, time.time()
-                run.reason = error[:300] if status in ("error", "stopped") else ""
+                if run.targets:
+                    run.targets = [{**t, "status": status, "reason": error[:300] if status in ("error", "stopped") else ""}
+                                   if t["agent_id"] == agent_id and t["status"] == "delivered" else t for t in run.targets]
+                    convs += self._mark_routine_message(run)
+                    done = [t["status"] for t in run.targets]
+                    if "delivered" in done:
+                        continue  # 还有 Agent 在跑：等它们
+                    status_all = next((x for x in ("error", "done", "nothing_new", "stopped", "failed") if x in done), "skipped")
+                    run.status, run.finished_at = status_all, now
+                    run.reason = "；".join(f"{self._name(t['agent_id'])}：{t['reason']}" for t in run.targets
+                                           if t.get("reason"))[:300]
+                    final, why = status_all, run.reason
+                else:
+                    run.status, run.finished_at = status, now
+                    run.reason = error[:300] if status in ("error", "stopped") else ""
+                    final, why = status, error[:300]
                 s = self.store.schedules.get(run.routine_id)
                 if s is None:
                     continue
-                if status == "error":
-                    self._schedule_failed(s, error[:300] or "运行失败")
-                elif status != "stopped":  # 人终止的不算失败，也不清零
+                if final in ("error", "failed"):
+                    self._schedule_failed(s, why or "运行失败")
+                elif final in ("done", "nothing_new"):  # 人终止的不算失败，也不清零
                     s.failures, s.error = 0, ""
-                views.append((s.owner_id, self.schedule_view(s)))
+                notes += self._routine_notes(s)
             self.store.save()
-        for owner, view in views:
-            self.bus.emit("schedule.updated", user_id=owner, schedule=view)
+        for c in {c.id: c for c in convs}.values():
+            self.bus.emit("conversation.updated", conversation=c.to_dict(full=False))
+        self._emit_notes(notes)
+
+    def _mark_routine_message(self, run: RoutineRun) -> list[Conversation]:
+        """调用方持有锁。群聊里那条定时消息标上每个 Agent 这一次的结果（整体赋值：消息的改动计数才记得上）。"""
+        out = []
+        results = {t["agent_id"]: t["status"] for t in run.targets if t["status"] != "delivered"}
+        s = self.store.schedules.get(run.routine_id)
+        chat = self._project_chat_of(s.project_id) if s is not None and s.project_id else None
+        seen: set[str] = set()
+        for c in (chat, self.store.conversations.get(run.conversation_id)):
+            if c is None or c.id in seen:
+                continue
+            seen.add(c.id)
+            for m in reversed(c.messages):
+                if m.role == "routine" and (m.routine or {}).get("run_id") == run.id:
+                    m.routine = {**(m.routine or {}), "results": results}
+                    out.append(c)
+                    break
+        return out
 
     # ================= 别人的会话里的我的 Agent =================
     def guest_rounds(self, agent_id: str, actor: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
@@ -5314,7 +5936,7 @@ class Network:
                 found.append(mid)
             elif not any(a.id == mid for a in members):
                 raise NetworkError(f"{self._name(mid)} 不是项目「{g.name if g else ''}」的成员")
-        if conv.kind == "session" and not found:  # 没 @ 任何人：交给默认成员（还在项目里时），没有就只留在会话里
+        if conv.kind in ("session", "routine") and not found:  # 没 @ 任何人：交给默认成员（还在项目里时），没有就只留在会话里
             return [conv.agent_id] if conv.agent_id and any(a.id == conv.agent_id for a in members) else []
         return found
 
@@ -5337,7 +5959,7 @@ class Network:
                     raise NetworkError(f"{peer.name} 未开放直接对话")
                 if not self.can_call_agent(peer, actor):
                     raise NetworkError(f"{peer.name} 已不再对你开放")
-            if conv.kind == "session":
+            if conv.kind in ("session", "routine"):
                 g = self.store.projects.get(conv.project_id or "")
                 if g is None or (actor is not None and actor not in g.people):
                     raise NetworkError("你已不在这个项目里，会话只读")
@@ -5351,7 +5973,7 @@ class Network:
                 if conv.kind == "project" and not targets:
                     answering = max((q for q in self.store.questions.values()
                                      if q.status == "pending" and q.context_kind == "seat" and q.conversation_id == conv.id
-                                     and q.target_user_id == actor and actor is not None),
+                                     and self._answers_to(q, actor) and actor is not None),
                                     key=lambda q: q.created_at, default=None)
                 elif len(targets) == 1:
                     answering = self._pending_question_for(conv, actor, targets[0])
@@ -5638,7 +6260,7 @@ class Network:
         """调用方持有锁。席位第一次被用到时创建。"""
         seat = conv.seats.get(agent_id)
         if seat is None:
-            workdir = self.store.seat_dir(conv.id, agent_id if conv.kind == "project" else None)
+            workdir = self.store.seat_dir(conv.id, agent_id if conv.kind in ("project", "routine") else None)
             seat = Seat(agent_id=agent_id, workdir=workdir.relative_to(self.store.root).as_posix())
             conv.seats[agent_id] = seat
         return seat
@@ -6011,11 +6633,14 @@ class Network:
         self._flow_reset(seat)
         with self._lock:
             home = self._is_home(conv)
+            # 定时会话：叫到的执行者、推送人自己的 Agent 是在场的；推送人 @ 来的别人的 Agent 只拿得到 @ 它的消息（4.2）
+            routine_guest = conv.kind == "routine" and agent.owner_id not in self._conv_viewers(conv) \
+                and not ((rs := self.store.schedules.get(conv.routine_id)) is not None and agent.id in self._routine_candidates(rs))
         ctx = ExecContext(kind="seat", id=sid, agent_id=agent.id, conversation_id=conv.id,
                           project_id=project.id if project else None, authority=self._effective(agent, agent.authority)[0],
                           constraints=[], depth=0, chain=[agent.id],
                           session=conv.kind == "session" and agent.owner_id == conv.owner_id,
-                          guest=conv.kind == "session" and agent.owner_id != conv.owner_id,
+                          guest=(conv.kind == "session" and agent.owner_id != conv.owner_id) or routine_guest,
                           plugins=self._plugin_tools_on(project), services=self._services_on(project), home=home)
         with self._lock:
             upto = len(conv.messages)
@@ -6028,6 +6653,8 @@ class Network:
             fresh = [m for m in fresh if self._about_visible(project, m.about, agent.id)]  # 范围外的资料、技能（不变量 26）
             mine = {q.id for q in self.store.questions.values() if q.agent_id == agent.id}
             fresh = [m for m in fresh if m.answers not in mine or m.answers is None]  # 回答它提问的消息：那一轮已经拿到
+            # 这一轮自己的定时消息不再当对话送：指令已在“定时任务到点了”的通知里
+            fresh = [m for m in fresh if not (m.role == "routine" and (m.routine or {}).get("run_id") in runs)]
             if ctx.guest:  # 别人的项目会话：只送 @ 它的消息，会话的其余部分它和它的所有者都拿不到（不变量 18）
                 fresh = [m for m in fresh if m.role == "user" and agent.id in m.mentions]
             ctx.addressed = [m.id for m in fresh if m.role == "user" and agent.id in m.mentions]
@@ -6100,9 +6727,9 @@ class Network:
                                            text=format_goal_limit(agent.name, seat.goal), audience=owner_only))
             files = list(ctx.sent)  # send_file 发出的文件：附在这一轮的回复上（发了文件就不算“没话说”）
             if scheduled_only and res.final_text.strip().rstrip("。.") == NOTHING_NEW and not files:
-                self._finish_schedule_runs(items, "nothing_new")
+                self._finish_schedule_runs(items, "nothing_new", agent_id=agent.id)
                 return  # 定时到点、没有新情况：不打扰主人
-            self._finish_schedule_runs(items, "done")
+            self._finish_schedule_runs(items, "done", agent_id=agent.id)
             if route_only and res.final_text.strip().strip("。.") == ROUTE_PASS and not files:
                 return  # 被叫来看、不是自己的事：不发言，这一串接力也到此为止
             text = res.final_text.strip() or ("发来文件" if files else "（空回复）")
@@ -6129,7 +6756,7 @@ class Network:
         # 定时的那一项不放回去：这次已记为出错，等人让它继续时再跑一遍过时的指令只会误导；下次到点照常
         self._requeue(seat, [it for it in items if it.get("kind") != "schedule"])
         stopped = res.error_class == "stopped"
-        self._finish_schedule_runs(items, "stopped" if stopped else "error", res.error or "运行失败")
+        self._finish_schedule_runs(items, "stopped" if stopped else "error", res.error or "运行失败", agent_id=agent.id)
         # 只由定时唤醒的一轮：没有人等着它接着做，不卡住席位（卡住的话之后每次到点都没送达，高频定时很快就被停用）；
         # 出错算进连续失败，下次到点照常再跑。人终止的仍然停着，等人决定
         hold = not scheduled_only or stopped
@@ -7360,6 +7987,8 @@ class Network:
         私聊、助理对话只有所有者。"""
         g = self.store.projects.get(conv.project_id or "") if conv.kind == "project" else None
         mine = {conv.owner_id} if conv.kind == "session" and conv.owner_id else set()
+        if conv.kind == "routine":  # 定时会话：推送人
+            mine = set(self._conv_viewers(conv))
         return (set(g.people) if g is not None else set()) | mine | self._owner_set(agent)
 
     def _hold(self, kind: str, ctx: ExecContext, agent: AgentNode, text: str, over: list[str], audience: set[str],
@@ -7893,6 +8522,14 @@ class Network:
     def _requester(self, conv: Conversation, agent: AgentNode, addressed: list[str] | None = None) -> str | None:
         """调用方持有锁。席位里该问谁：私聊、项目会话、助理对话是对话的主人；群聊是这一轮 @ 它的人
         （没有就是最近一次 @ 它的人），都没有时是 Agent 的所有者。"""
+        if conv.kind == "routine":  # 定时会话：这一轮 @ 它的推送人；定时轮次没有人 @ 它，问推送人（任一个回答都算，见 _question_to_human）
+            viewers = self._conv_viewers(conv)
+            msgs = {m.id: m for m in conv.messages}
+            for mid in reversed(addressed or []):
+                m = msgs.get(mid)
+                if m is not None and m.user_id in viewers:
+                    return m.user_id
+            return min(viewers) if viewers else agent.owner_id
         if conv.kind != "project":
             return conv.owner_id or agent.owner_id
         msgs = {m.id: m for m in conv.messages}
@@ -7927,6 +8564,13 @@ class Network:
             who, reason = agent.owner_id, "用到了别处的资料，只问所有者"
         q.target_agent_id, q.target_user_id = None, who or agent.owner_id
         q.escalated = reason
+        conv = self.store.conversations.get(q.conversation_id or "")
+        if conv is not None and conv.kind == "routine" and q.target_user_id in self._conv_viewers(conv):
+            # 定时会话里的问题：任一个推送人回答都算（看不该看的资料的人除外，不变量 22）
+            q.also_users = sorted(u for u in self._conv_viewers(conv) if u != q.target_user_id
+                                  and (ctx is None or u in self._owner_set(agent) or not self._over(ctx, agent, {u})))
+        else:
+            q.also_users = []
 
     def _question_to_delegator(self, q: Question, ctx: ExecContext, agent: AgentNode, task: Task) -> tuple[str, str] | None:
         """调用方持有锁。委托里的问题先给委托方；委托方这时跑不起来就直接转给人。返回要唤醒的收件箱。"""
@@ -7963,7 +8607,7 @@ class Network:
         self._append(conv, Message(id=new_id("msg"), role="event", agent_id=q.agent_id,
                                    text=f"{self._name(q.agent_id)} 有问题要问 {self._email(q.target_user_id)}{why}："
                                         f"{_short(q.items[0]['question'], 200)}",
-                                   audience=[q.target_user_id]))
+                                   audience=[q.target_user_id, *q.also_users]))
 
     def _task_dict(self, t: Task, full: bool = False, reply: bool = False) -> dict[str, Any]:
         """调用方持有锁（或只读）。委托的摘要 / 全文，加上两端 Agent 的名字（delegator_name / delegatee_name）。
@@ -8002,6 +8646,11 @@ class Network:
                 out[key] = {k: v for k, v in x.items() if k != "reply_to"}
         return out
 
+    @staticmethod
+    def _answers_to(q: Question, actor: str | None) -> bool:
+        """这个人能不能回答这个问题：问题交给的那个人；定时会话里的问题，其余推送人也能（任一个回答都算）。"""
+        return actor is not None and (q.target_user_id == actor or actor in q.also_users)
+
     def question_view(self, q: Question, actor: str | None = None) -> dict[str, Any]:
         """提问卡片；actor：按这个人去掉看不到的 reply_to。"""
         d = self._scrub_reply_to(q.to_dict(), actor)
@@ -8014,7 +8663,7 @@ class Network:
         """人回答（或不回答）一个交给他的问题。只有问题现在交给的那个人能答（actor=None 为系统 / 测试）。"""
         with self._lock:
             q = self.store.questions.get(question_id)
-            self._check(q is not None and q.target_user_id is not None and (actor is None or q.target_user_id == actor),
+            self._check(q is not None and q.target_user_id is not None and (actor is None or self._answers_to(q, actor)),
                         f"question {question_id}")
             if q.status != "pending":
                 raise NetworkError("这个问题已经" + {"answered": "回答过了", "cancelled": "作废了"}.get(q.status, q.status))
@@ -8038,7 +8687,7 @@ class Network:
             self.store.save()
             done = self._question_waits.get(q.id)
             conv = self.store.conversations.get(q.conversation_id)
-            people = sorted({x for x in (q.target_user_id, q.owner_id, by if by in self.store.users else None) if x})
+            people = sorted({x for x in (q.target_user_id, q.owner_id, by if by in self.store.users else None, *q.also_users) if x})
         if done is not None:
             done.set()
         self.bus.emit("question.updated", question=self.question_view(q))
@@ -8086,12 +8735,12 @@ class Network:
         """调用方持有锁。这个人在这个对话里、正等他回答的、这个 Agent 在席位里提的问题。"""
         return next((q for q in self.store.questions.values()
                      if q.status == "pending" and q.context_kind == "seat" and q.conversation_id == conv.id
-                     and q.agent_id == agent_id and q.target_user_id == user and user is not None), None)
+                     and q.agent_id == agent_id and self._answers_to(q, user) and user is not None), None)
 
     def pending_questions(self, actor: str | None) -> list[Question]:
         with self._lock:
             return [q for q in self.store.questions.values()
-                    if q.status == "pending" and q.target_user_id is not None and (actor is None or q.target_user_id == actor)]
+                    if q.status == "pending" and q.target_user_id is not None and (actor is None or self._answers_to(q, actor))]
 
     def _tool_answer_question(self, ctx: ExecContext, args: dict[str, Any]) -> tuple[str, bool]:
         q = self._question_for_delegator(ctx, str(args.get("question_id", "")).strip())
@@ -8867,6 +9516,8 @@ class Network:
         """调用方持有锁。终止、续接一个席位的这一轮：@ 它的人——这一轮在回答谁的消息（Seat.reply_to，委托交回的汇总轮、
         续接的那一轮沿用原来的）。这一轮没有在回答任何人（定时等）时退回到 can_watch（所有者；公共 Agent 是调用方）。"""
         if actor is None:
+            return True
+        if conv.kind == "routine" and actor in self._conv_viewers(conv):  # 定时会话：推送人都能终止、续接（4.1）
             return True
         seat = conv.seats.get(a.id)
         askers = self._askers(conv, seat.reply_to if seat else [])
@@ -11021,10 +11672,10 @@ class Network:
                     # 看得到工作目录的席位：跟着对话走（GET …/seats/{agent_id}/files）
                     "workdirs": [a for a in conv.seats if a in self.store.agents
                                  and self.sees_reply_text(self.store.agents[a], actor, conv)],
-                    "questions": [{**self.question_view(q, actor), "can_answer": actor is None or q.target_user_id == actor}
+                    "questions": [{**self.question_view(q, actor), "can_answer": actor is None or self._answers_to(q, actor)}
                                   for q in self.store.questions.values()
                                   if q.conversation_id == conv_id and q.status == "pending" and q.target_user_id
-                                  and (actor is None or q.target_user_id == actor)],
+                                  and (actor is None or self._answers_to(q, actor))],
                     "project_shared": bool(g and g.shared),
                     "is_host": g is None or self.hosts(g, actor),
                     "is_home": self._is_home(conv),
@@ -11067,7 +11718,7 @@ class Network:
             return [conv.agent_id] if conv.agent_id else []
         g = self.store.projects.get(conv.project_id or "")
         ids = [m for m in (g.member_ids if g else []) if m in self.store.agents]
-        if conv.kind == "session" and conv.agent_id in ids:
+        if conv.kind in ("session", "routine") and conv.agent_id in ids:
             return [conv.agent_id] + [m for m in ids if m != conv.agent_id]
         return ids
 
@@ -11134,6 +11785,13 @@ class Network:
         with self._lock:
             if ev_type == "project.invited":
                 return data if data.get("user_id") == actor else None
+            if ev_type == "routine.updated":  # 项目定时：看得到它的人（项目参与者），视图按这个人现算
+                if data.get("deleted"):
+                    return data if actor in (data.get("users") or ()) else None
+                s = self.store.schedules.get(str(data.get("routine_id", "")))
+                if s is None or not self._can_see_routine(s, actor):
+                    return None
+                return {**data, "routine": self.routine_view(s, actor)}
             if ev_type == "project.left":  # 退出的人据此从界面上移除项目
                 g = self.store.projects.get(data.get("project_id", ""))
                 return data if data.get("user_id") == actor or (g and self.can_see_project(g, actor)) else None
@@ -11153,7 +11811,7 @@ class Network:
                 return data if (data.get("approval") or {}).get("owner_id") in (None, actor) else None
             if ev_type == "question.updated":  # 只给问题交给的那个人与提问 Agent 的所有者
                 q = data.get("question") or {}
-                return data if actor is None or actor in (q.get("target_user_id"), q.get("owner_id")) else None
+                return data if actor is None or actor in (q.get("target_user_id"), q.get("owner_id"), *(q.get("also_users") or [])) else None
             if ev_type in ("device.connected", "device.disconnected"):
                 d = self.store.devices.get(str(data.get("device_id", "")))
                 return data if d is not None and d.user_id == actor else None
