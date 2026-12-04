@@ -188,7 +188,7 @@ Matrix 自己的网页用的，会随版本变，不建议依赖**；确实要�
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | string | 消息 id（`msg-…`） |
-| `role` | string | `user` 人发的；`agent` Agent 的回答；`system` 某个 Agent 这一轮的通知（失败、被打断）；`event` 事件（成员变动等） |
+| `role` | string | `user` 人发的；`agent` Agent 的回答；`system` 某个 Agent 这一轮的通知（失败、被打断、等审批、排队、出网预算等）；`event` 事件（成员变动、委托与用户任务的记录、提问与回答、等所有者确认等）。出自某一轮的 `system` / `event` 也带 `reply_to` |
 | `text` | string | 正文（Markdown） |
 | `agent_id` | string? | `agent` / `system`：哪个 Agent |
 | `user_id` | string? | `user`：哪个用户发的 |
@@ -754,7 +754,7 @@ curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=1042&until=idle" $A
 ```json
 {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe",
  "title": "出差的打车费怎么报？", "status": "idle", "archived": false,
- "members": ["agent-b5b043fe", "agent-25b39643"], "running": [], "questions": [],
+ "members": ["agent-b5b043fe", "agent-25b39643"], "running": [], "working_on": [], "questions": [],
  "messages": [
    {"id": "msg-0b850190", "role": "user", "text": "出差的打车费怎么报？", "user_id": "user-05730ea0",
     "agent_id": null, "mentions": ["agent-b5b043fe"], "attachments": [], "steps": [], "ts": 1795677856.27},
@@ -906,9 +906,11 @@ data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conve
 **其他**
 
 - 这条连接 15 秒没推东西时发一行注释 `: keepalive` 保活；反向代理不要缓冲这条路径（[reverse-proxy.md](reverse-proxy.md)）。
-- 回答在一轮结束时整条到（`message.added`）。委托出去时 Agent 可能先回一条（“已交给…”），委托回来再回一条：以 `idle` 为准，按 `reply_to` 对到问题。
+- 回答在一轮结束时整条到（`message.added`）。委托出去时 Agent 可能先回一条（“已交给…”），委托回来再回一条：按 `reply_to` 对到问题。
+- **一个问题什么时候做完**：`conversation.updated` 的 `reply_to` 是“此刻在处理哪些用户消息”的快照，集合一变就推；这个问题从里面出来，就是它做完了
+  （`blocked` 为真时是停在了失败上）。群聊里别人的问题还在跑时会话不会回到 `idle`，所以只关心自己这个问题时看快照，比等 `idle` 准。
 - 会逐字输出的 Agent（现在是外部平台 Agent）另外推 `message.delta`：按 `stream_id` + `offset` 拼起来显示，回复到了用它换掉（结构见事件参考）。
-- `conversation.updated` 里的会话对象是**推送那一刻**的样子（补发的旧事件也是），不是事件发生时的；判断做完用 `until=idle` 关流，或看最后一条。
+- `conversation.updated` 里的会话对象是**推送那一刻**的样子（补发的旧事件也是），不是事件发生时的；整个会话做完用 `until=idle` 关流，某个问题做完看 `reply_to` 快照。
 
 **错误**
 

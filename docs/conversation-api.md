@@ -119,7 +119,7 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | string | 消息 id |
-| `role` | string | `user` 人发的；`agent` Agent 的回答；`system` 某个 Agent 这一轮的通知（失败、被终止；看得到会话的人都看得到）；`event` 事件（成员变动、等所有者确认等） |
+| `role` | string | `user` 人发的；`agent` Agent 的回答；`system` 某个 Agent 这一轮的通知（失败、被终止、等审批、排队、出网预算等；看得到会话的人都看得到，等审批的只给决定人）；`event` 事件（成员变动、委托与用户任务的记录、提问与回答、等所有者确认等）。出自某一轮的也带 `reply_to`（2.3） |
 | `text` | string | 正文（Markdown） |
 | `user_id` | string? | `user`：谁发的 |
 | `agent_id` | string? | `agent` / `system`：哪个 Agent |
@@ -352,14 +352,17 @@ sequenceDiagram
     M->>A: 唤醒，送这条消息
     B->>M: GET /api/events?conversation={conv_id}&since=1042&until=idle
     M-->>B: conversation.updated（自动起标题）
-    M-->>B: conversation.updated（status = thinking）
+    M-->>B: conversation.updated（status = thinking，reply_to = [这条消息]）
     A->>M: 调工具、中途说话
     M-->>B: run.progress（每一步）
     A->>M: 最终回答
     M-->>B: message.added（role = agent）
-    M-->>B: conversation.updated（status = idle）
+    M-->>B: conversation.updated（status = idle，reply_to = []）
     Note over M,B: until=idle：推完这条服务端关流
 ```
+
+- 只关心这一个问题时（群聊里别人的问题可能还在跑，会话一直不回到 `idle`），看 `conversation.updated` 的 `reply_to` 快照：这条消息从里面出来就是做完了；
+  `blocked` 为真时是停在了失败上。刚连上、断线重连时，会话详情的 `working_on` 是同一份快照。
 
 - 返回的 `mentions` 是 `[]` **而且** `answers` 是 `null` 时没人接（没 @ 且会话没有默认回答成员），不会有回答，不要等。`answers` 不为 `null` 时这条是在回答 Agent 的提问，它会接着做完再回答。
 - 哪些回答是对这条消息的：`role == "agent"` 且 `reply_to` 里有发消息返回的 `id`。一个会话里同时有几个问题在等时也对得上。
@@ -695,7 +698,7 @@ curl $MATRIX/api/conversations/conv-fdfe42ba $AUTH
 ```json
 {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe",
  "title": "出差的打车费怎么报", "status": "idle", "archived": false, "blocked": false, "resumable": [],
- "members": ["agent-b5b043fe", "agent-25b39643"], "running": [], "live": {}, "stoppable": [],
+ "members": ["agent-b5b043fe", "agent-25b39643"], "running": [], "live": {}, "stoppable": [], "working_on": [],
  "questions": [], "tasks": [], "senders": {"user-05730ea0": "wang@corp.example"}, "seq": 1051,
  "messages": [
    {"id": "msg-0b850190", "role": "user", "text": "出差的打车费怎么报？", "user_id": "user-05730ea0",
@@ -979,7 +982,7 @@ data: {"seq": 1069, "type": "conversation.updated", "ts": 1795678011.3, "data": 
 
 注意：
 - 不带 `since` 会从头补发（按会话过滤也一样，补的是这个会话的历史）。
-- `conversation.updated` 里的会话对象是推送那一刻的样子（补发的旧事件也是）；判断做完靠 `until=idle` 关流。
+- `conversation.updated` 里的会话对象是推送那一刻的样子（补发的旧事件也是）；整个会话做完靠 `until=idle` 关流，某个问题做完看 `reply_to` 快照。
 - 发消息返回的 `mentions` 是 `[]` **而且** `answers` 是 `null` 时没人接，等不到 `idle`。
 - 服务重启后序号从头计：手里的比服务端当前的还大时会从头补发，以会话详情的 `seq` 对齐。
 - `message.delta` 只有逐字输出的 Agent（现在是外部平台 Agent）才有；没有的照常只收到整条回答。打字机的用法见 4.9。
