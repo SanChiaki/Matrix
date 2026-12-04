@@ -622,7 +622,14 @@ class Store:
             self.drafts[d["id"]] = Draft(**_known(Draft, d))
         for h in raw.get("held", []):
             self.held[h["id"]] = Held(**_known(Held, h))
+        loaded_at = time.time()
         for x in raw.get("schedules", []):
+            if x.get("cron") and x.get("last_due") is None:
+                # R1 之前的数据没有 last_due：从上次触发的那一分钟（last_minute / last_fired）算起；都没有就从现在算起，
+                # 不把升级前的到点当成停机错过（docs/scheduled-tasks.md 第 11 节）
+                last = x.get("last_minute")
+                x = {**x, "last_due": float(last * 60) if isinstance(last, int)
+                     else float(int((x.get("last_fired") or loaded_at) // 60) * 60)}
             self.schedules[x["id"]] = Schedule(**_known(Schedule, x))
         for x in raw.get("routine_runs", []):  # 旧数据没有：缺省为空
             self.routine_runs[x["id"]] = RoutineRun(**_known(RoutineRun, x))

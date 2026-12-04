@@ -130,6 +130,7 @@ def test_fires_into_the_push_session_and_records_runs(tmp_path: Path):
     net.run_schedules(MONDAY_9 + 86400)
     s = net.store.schedules[v["id"]]
     assert not s.enabled and s.paused_reason == "conversation_gone"
+    assert any("推送会话不在了" in m.text for m in home.messages)  # 停用要告诉主人
     with pytest.raises(NetworkError, match="推送会话"):
         net.set_schedule_enabled(s.id, True, actor=alice)
     net.update_schedule(s.id, {"conversation": "main", "enabled": True}, actor=alice)
@@ -146,7 +147,7 @@ def test_missed_runs_catch_up_once_within_grace(tmp_path: Path):
     v = net.create_schedule(alice, "提醒", "提醒我看邮件", cron="0 9 * * *", conversation="main")
     s = net.store.schedules[v["id"]]
     assert net.run_schedules(MONDAY_9 + 600) == 0  # 建之前的到点不补
-    s.created_at = MONDAY_9 - 86400
+    s.created_at, s.last_due = MONDAY_9 - 86400, MONDAY_9 - 86400
     assert net.run_schedules(MONDAY_9 + 600) == 1  # 晚了 10 分钟：补
     net.wait_quiet()
     assert net.run_schedules(MONDAY_9 + 660) == 0
@@ -249,3 +250,134 @@ def test_old_schedules_load_and_runs_persist(tmp_path: Path):
     net3 = Network(ScriptedRuntime(h), net.store.root, seed=False)
     assert [r.status for r in net3.store.routine_runs.values() if r.routine_id == "sched-old"] == ["done"]
     assert NOTHING_NEW
+
+
+# ================= 审查修正 =================
+def test_feb_29_is_found_years_ahead():
+    """2 月 29 日最长要等 8 年（2100 年不闰）：不能当成“永远不会到点”。"""
+    assert rt.next_after("0 9 29 2 *", utc(2026, 12, 3), "UTC") == utc(2028, 2, 29, 9)
+    assert rt.next_after("0 0 29 2 *", utc(2096, 3, 1), "UTC") == utc(2104, 2, 29)
+
+
+def test_failed_edit_changes_nothing(tmp_path: Path):
+    """PATCH 校验没过（409）：一个字段都不改，也不留下为它新开的会话。"""
+    net, h, alice, bob, asst = assistant_net(tmp_path)
+    other = net.ensure_assistant(bob)
+    v = net.create_schedule(alice, "周报", "整理本周进展", cron="0 17 * * 5", conversation="main")
+    s = net.store.schedules[v["id"]]
+    before, convs = s.to_dict(), set(net.store.conversations)
+    with pytest.raises(NetworkError, match="自己的 Agent"):
+        net.update_schedule(s.id, {"cron": "*/5 * * * *", "title": "改了", "agent_id": other.id}, actor=alice)
+    assert s.to_dict() == before and set(net.store.conversations) == convs
+    once = net.create_schedule(alice, "一次", "开会", after_minutes=1, conversation="main")
+    o = net.store.schedules[once["id"]]
+    o.last_fired, o.enabled = time.time(), False
+    before = o.to_dict()
+    with pytest.raises(NetworkError, match="到过点"):
+        net.update_schedule(o.id, {"title": "改名", "conversation": "new", "enabled": True}, actor=alice)
+    assert o.to_dict() == before and set(net.store.conversations) == convs
+    assert not net._pending_convs
+
+
+def test_keep_conversation_follows_a_new_agent(tmp_path: Path):
+    """换执行 Agent 时传 conversation=keep：原来的会话是和旧 Agent 的私聊，跟着换成和新 Agent 的新会话。"""
+    net, h, alice, bob, asst = assistant_net(tmp_path)
+    b = net.create_agent("B", "b", [], [], actor=alice)
+    v = net.create_schedule(alice, "周报", "整理本周进展", cron="0 17 * * 5")
+    v2 = net.update_schedule(v["id"], {"agent_id": b.id, "conversation": "keep"}, actor=alice)
+    conv = net.store.conversations[v2["conversation_id"]]
+    assert v2["conversation_id"] != v["conversation_id"] and conv.agent_id == b.id
+
+
+def test_reenabling_does_not_count_the_paused_time_as_missed(tmp_path: Path):
+    """停用期间的到点不算错过：重新打开后不补跑、不记“错过”。"""
+    net, h, alice, bob, asst = assistant_net(tmp_path)
+    hour_ago = time.localtime(time.time() - 3600)
+    v = net.create_schedule(alice, "提醒", "看邮件", cron=f"{hour_ago.tm_min} {hour_ago.tm_hour} * * *",
+                            conversation="main")
+    s = net.store.schedules[v["id"]]
+    net.set_schedule_enabled(s.id, False, actor=alice)
+    s.last_due = time.time() - 3 * 86400  # 停之前最后一次处理是三天前
+    net.set_schedule_enabled(s.id, True, actor=alice)
+    assert net.run_schedules() == 0 and not net.schedule_runs(s.id, actor=alice)
+
+
+def test_missed_and_ended_are_saved_without_a_fire(tmp_path: Path):
+    """只记了“错过”或停用、没有触发的那一分钟也落盘：重启后不再记一遍。"""
+    from matrix.runtime import ScriptedRuntime
+    net, h, alice, bob, asst = assistant_net(tmp_path)
+    v = net.create_schedule(alice, "提醒", "看邮件", cron="0 9 * * *", conversation="main")
+    s = net.store.schedules[v["id"]]
+    s.last_due = MONDAY_9 - 86400
+    ended = net.create_schedule(alice, "到期", "看看", cron="0 10 * * *", end_at=time.time() + 60, conversation="main")
+    assert net.run_schedules(MONDAY_9 + 4 * 3600) == 0  # 超过宽限：记错过
+    net.run_schedules(time.time() + 120)  # 过了结束时间
+    net2 = Network(ScriptedRuntime(h), net.store.root, seed=False)
+    missed = [r.status for r in net2.store.routine_runs.values() if r.routine_id == s.id]
+    assert missed and set(missed) == {"missed"}  # 10 月那次，加上到现在为止最近的一次
+    assert not net2.store.schedules[ended["id"]].enabled
+    net2.run_schedules(MONDAY_9 + 4 * 3600)
+    net2.run_schedules(time.time() + 120)
+    assert len([r for r in net2.store.routine_runs.values() if r.routine_id == s.id]) == len(missed)
+
+
+def test_upgrade_does_not_replay_old_schedules(tmp_path: Path):
+    """R1 之前的数据没有 last_due：从上次触发（或读入的时候）算起，升级后不补跑、不记“错过”。"""
+    from matrix.runtime import ScriptedRuntime
+    net, h, alice, bob, asst = assistant_net(tmp_path)
+    net.store.save()
+    path = net.store.root / "state.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    hour_ago = time.localtime(time.time() - 3600)
+    old = {"owner_id": alice, "agent_id": asst.id, "instruction": "看看", "at": None, "enabled": True,
+           "created_by": "signup", "last_fired": None, "day": "", "fires_today": 0, "failures": 0, "error": "",
+           "created_at": time.time() - 30 * 86400, "cron": f"{hour_ago.tm_min} {hour_ago.tm_hour} * * *"}
+    raw["schedules"] = [{**old, "id": "sched-a", "title": "早报", "last_minute": None},
+                        {**old, "id": "sched-b", "title": "一小时前触发过", "last_minute": int((time.time() - 3600) // 60)}]
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    net2 = Network(ScriptedRuntime(h), net.store.root, seed=False)
+    assert net2.run_schedules() == 0 and not net2.store.routine_runs
+
+
+def test_failed_scheduled_round_is_not_replayed(tmp_path: Path):
+    """定时那一轮出错：记为出错，不放回收件箱（让它继续时不会再跑一遍过时的指令）。"""
+    home = Home()
+
+    def handler(call: ScriptCall) -> str:
+        if is_home(call) and "到点了" in call.prompt:
+            raise RuntimeError("模型挂了")
+        return home(call)
+
+    net, _, alice, bob, asst = assistant_net(tmp_path, handler)
+    v = net.create_schedule(alice, "提醒", "看邮件", cron="0 9 * * *")
+    net.run_schedules(MONDAY_9)
+    net.wait_quiet()
+    seat = net.store.conversations[v["conversation_id"]].seats[asst.id]
+    assert seat.blocked and not [it for it in seat.inbox if it.get("kind") == "schedule"]
+    assert net.schedule_runs(v["id"], actor=alice)[0]["status"] == "error"
+
+
+def test_a_stale_delivered_run_does_not_block_later_fires(tmp_path: Path):
+    """“上一次还在跑”只看正在跑的那一轮里有没有这个定时；没正常结束的执行记录收尾时记为出错。"""
+    net, h, alice, bob, asst = assistant_net(tmp_path)
+    v = net.create_schedule(alice, "提醒", "看邮件", cron="* * * * *")
+    net.run_schedules(MONDAY_9)
+    net.wait_quiet()
+    conv_id = v["conversation_id"]
+    sid = f"{conv_id}/{asst.id}"
+    run = net.store.routine_runs[net.schedule_runs(v["id"], actor=alice)[0]["id"]]
+    run.status = "delivered"  # 像是那一轮没走到收尾
+    with net._lock:
+        net._running.add(sid)  # 席位正在跑别的（比如主人在聊天）
+    try:
+        assert net._fire_schedule(v["id"], MONDAY_9 + 60)
+    finally:
+        with net._lock:
+            net._running.discard(sid)
+    net._kick("seat", sid)
+    net.wait_quiet()
+    assert net.schedule_runs(v["id"], actor=alice)[0]["status"] == "done"
+    with net._lock:
+        net._seat_runs[sid] = {run.id}
+    net._close_seat_runs(sid)
+    assert run.status == "error" and sid not in net._seat_runs

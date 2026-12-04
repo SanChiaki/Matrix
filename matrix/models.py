@@ -802,7 +802,7 @@ Schedule = Routine  # 旧名字：引擎、存储、测试里还在用
 @dataclass
 class RoutineRun:
     """定时任务的一次到点（docs/scheduled-tasks.md 3.2）。同一个定时同一个到点时间只有一条。
-    插件的定时触发也记：routine_id 是 plugin:<项目>:<插件>:<触发 key>。"""
+    插件的定时触发也记：routine_id 是 plugin:<项目 id>:<插件>:<触发 key>。"""
 
     id: str
     routine_id: str

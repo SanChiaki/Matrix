@@ -488,7 +488,7 @@ GET    /api/routines/preview?cron=&tz=             接下来 3 次到点，给�
 | R4 | Agent 工具（`schedule` 扩展、`update_schedule`、`wake_me`） | 工具测试 |
 | R5 | 多实例只触发一次（随 control-plane C3） | 两个实例共库只触发一次；杀主后新主不重发 |
 
-R1 实现与上文的出入（2026-12-03）：存储键仍叫 `schedules`（`Schedule = Routine` 别名，旧数据原样加载）；插件触发不建索引用的 `Routine`，只按 `plugin:<插件>:<触发>:<项目>` 记执行记录；`next_run_at` 按需计算、不落库；校验不过返回 409（`NetworkError` 的统一映射），不是 400。实现说明见 [reference/assistant.md](reference/assistant.md)，测试 `tests/test_routines.py`。
+R1 实现与上文的出入（2026-12-03）：存储键仍叫 `schedules`（`Schedule = Routine` 别名，旧数据原样加载）；插件触发不建索引用的 `Routine`，只按 `plugin:<项目 id>:<插件>:<触发 key>` 记执行记录；`next_run_at` 按需计算、不落库；校验不过返回 409（`NetworkError` 的统一映射），不是 400。实现说明见 [reference/assistant.md](reference/assistant.md)，测试 `tests/test_routines.py`。
 
 ## 15. 待定
 

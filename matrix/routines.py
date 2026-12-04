@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import plugins as pluginfs
 
 GRACE_MAX_S = 2 * 3600       # 错过补跑的最长宽限
-SEARCH_DAYS = 400            # 找下一次到点最多往后看多少天（2 月 29 日这类一年一次的也找得到）
+SEARCH_DAYS = 366 * 8 + 2    # 找下一次到点最多往后看多少天：2 月 29 日最长要等 8 年（2096 → 2104，2100 年不闰）
 
 
 class RoutineTimeError(ValueError):

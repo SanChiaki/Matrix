@@ -3874,7 +3874,27 @@ function formFromCron(cron) {
   }
   return { kind: "cron", time, cron };
 }
-const localInput = (ts) => { const d = new Date(ts * 1000); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+// 一次性的到点时间、结束时间按表单里选的时区填（空 = 浏览器本地）：墙上时间 ↔ 时间戳
+const tzShift = (ms, tz) => {  // 那个时区比 UTC 快多少毫秒；时区不认识就按浏览器本地
+  try {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit",
+      day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(ms / 1000) * 1000;
+  } catch { return -new Date(ms).getTimezoneOffset() * 60000; }
+};
+const localInput = (ts, tz) => {
+  const ms = ts * 1000, shift = tz ? tzShift(ms, tz) : -new Date(ms).getTimezoneOffset() * 60000;
+  return new Date(ms + shift).toISOString().slice(0, 16);
+};
+const inputTs = (v, tz) => {
+  if (!v) return null;
+  if (!tz) return new Date(v).getTime() / 1000;
+  const [d, t] = v.split("T"), [Y, M, D] = d.split("-").map(Number), [h, m] = t.split(":").map(Number);
+  const wall = Date.UTC(Y, M - 1, D, h, m);
+  const first = wall - tzShift(wall, tz);
+  return (wall - tzShift(first, tz)) / 1000;  // 再算一次：跨夏令时切换的那天偏移会变
+};
+const sameMinute = (a, b) => a != null && b != null && Math.floor(a / 60) === Math.floor(b / 60);
 
 function editSchedule(x) {
   let dlg = $("#sched-edit");
@@ -3896,13 +3916,13 @@ function editSchedule(x) {
       <input name="sched_time" type="time" value="${esc(init.time)}" aria-label="几点" data-for="daily weekdays weekly monthly">
       <input name="sched_minute" type="number" min="0" max="59" value="${esc(init.minute || "0")}" aria-label="第几分" data-for="hourly">
       <input name="sched_every" type="number" min="1" max="1440" value="${esc(init.every || "30")}" aria-label="每隔几分钟" data-for="minutes">
-      <input name="sched_at" type="datetime-local" value="${x?.at ? localInput(x.at) : ""}" aria-label="到点时间" data-for="once">
+      <input name="sched_at" type="datetime-local" value="${x?.at ? localInput(x.at, x.tz) : ""}" aria-label="到点时间（按下面的时区）" data-for="once">
       <input name="sched_cron" value="${esc(init.cron || "")}" placeholder="分 时 日 月 周" aria-label="cron" data-for="cron">
     </div></div>
     <div class="field"><label for="se-tz">时区</label><input id="se-tz" name="sched_tz" list="se-tzs" value="${esc(x ? x.tz : browserTz)}" placeholder="空 = 服务器时间">
       <datalist id="se-tzs">${[browserTz, "Asia/Shanghai", "UTC", "America/New_York", "Europe/London"].filter(Boolean).map((z) => `<option value="${esc(z)}">`).join("")}</datalist></div>
     <p class="muted small sched-preview" aria-live="polite"></p>
-    <div class="field"><label for="se-end">结束时间（可空）</label><input id="se-end" name="sched_end" type="datetime-local" value="${x?.end_at ? localInput(x.end_at) : ""}"></div>
+    <div class="field"><label for="se-end">结束时间（可空，按上面的时区）</label><input id="se-end" name="sched_end" type="datetime-local" value="${x?.end_at ? localInput(x.end_at, x.tz) : ""}"></div>
     <div class="field"><label for="se-agent">叫谁做</label><select id="se-agent" name="sched_agent">${mine.map((a) => opt(a.id, a.id === S.me?.assistant_id ? `${a.name}（你的助理）` : a.name, a.id === agentId)).join("")}</select></div>
     <div class="field"><label for="se-conv">结果放在哪</label><select id="se-conv" name="sched_conv">
       ${x ? opt("keep", x.conversation?.primary || !x.conversation_id ? "照旧：和它的私聊主会话" : `照旧：「${x.conversation?.title || "原来的会话"}」`, true) : ""}
@@ -3926,15 +3946,17 @@ function editSchedule(x) {
   f.addEventListener("input", (e) => { if (e.target.name === "sched_cron" || e.target.name === "sched_tz") preview(); });
   f.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const once = f.sched_kind.value === "once";
-    const at = once && f.sched_at.value ? new Date(f.sched_at.value).getTime() / 1000 : null;
-    const body = { title: f.sched_title.value.trim(), instruction: f.sched_instruction.value.trim(), tz: f.sched_tz.value.trim(),
-      end_at: f.sched_end.value ? new Date(f.sched_end.value).getTime() / 1000 : null,
+    const once = f.sched_kind.value === "once", tz = f.sched_tz.value.trim();
+    const at = once ? inputTs(f.sched_at.value, tz) : null;
+    let endAt = inputTs(f.sched_end.value, tz);
+    if (x && tz === x.tz && sameMinute(endAt, x.end_at)) endAt = x.end_at;  // 表单只到分钟：没动就原样留着
+    const body = { title: f.sched_title.value.trim(), instruction: f.sched_instruction.value.trim(), tz,
+      end_at: endAt,
       agent_id: f.sched_agent.value || null, conversation: f.sched_conv.value, ...(once ? { at } : { cron: cronFromForm(f) }) };
     if (once && !at) { $(".error", f).textContent = "选一个到点时间"; return; }
     if (x && body.conversation === "keep") delete body.conversation;
     if (x && x.cron && body.cron === x.cron) delete body.cron;
-    if (x && !x.cron && once && at === x.at) delete body.at;
+    if (x && !x.cron && once && tz === x.tz && sameMinute(at, x.at)) delete body.at;
     try {
       await api(x ? `/api/schedules/${x.id}` : "/api/schedules", { method: x ? "PATCH" : "POST", body });
       dlg.close("ok"); await loadSchedules();
