@@ -86,7 +86,7 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 | `agent_id` | string? | 这个会话的默认回答成员：没 @ 任何人的消息交给它；`null` = 没有 |
 | `title` | string | 标题。新会话是 `"新会话"`，第一条消息后按内容自动起 |
 | `owner_id` | string | 会话主人的用户 id |
-| `status` | string | `idle` 空闲 / `thinking` 有 Agent 在跑这一轮 / `waiting` 没有 Agent 在跑，但还有没做完的工作：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮。委托方停在失败上（`blocked`）时不算 |
+| `status` | string | `idle` 空闲 / `thinking` 有 Agent 在跑这一轮 / `waiting` 没有 Agent 在跑，但还有没做完的工作：委托还在做、已交付还没被委托方验收、通知还在收件箱里等下一轮、插件正在决定交给谁、回复在等所有者确认、提议在等人审核。委托方停在失败上（`blocked`）时不算。`idle` 就是真做完了，之后不会再有这次的事件，除非有人再操作 |
 | `archived` | boolean | 已归档（只读） |
 | `blocked` | boolean | 有 Agent 上一轮失败了，还没续接（失败说明看得到对话的人都看得到） |
 | `resumable` | string[] | 其中这个用户能续接的 Agent（@ 它的人），列表里也有 |
@@ -108,7 +108,7 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 | `stoppable` | string[] | `running` 里这个用户能终止的：只有 @ 它的人（这一轮在回答谁的消息；没有在回答任何人时是 Agent 的所有者） |
 | `workdirs` | string[] | 这个用户看得到工作目录的 Agent（`GET …/seats/{agent_id}/files`）：看得到这个会话的人都看得到；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者 |
 | `typing` | object | `{Agent id: {stream_id, text}}`：正在逐字输出、还没说完的那一段；看得到 `live` 的人，这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者（`live` 里中途的话 `text` 一步也一样） |
-| `working_on` | string[] | 这个会话此刻在处理的用户消息（同 `conversation.updated` 的 `reply_to` 快照）：断线重连、刚打开会话时用它对上 |
+| `working_on` | string[] | 这个会话此刻在处理的用户消息（同 `conversation.updated` 的 `working_on` 快照）：断线重连、刚打开会话时用它对上 |
 | `questions` | 提问对象[] | 这个会话里等**这个用户**回答的提问；每项另有 `can_answer` |
 | `tasks` | object[] | 这个会话里发起的委托（含往下再委托的）：看得到这个会话的人都看得到 |
 | `senders` | object | `{用户 id: 邮箱}`：消息里出现过的发送人 |
@@ -140,10 +140,12 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 - `role: system` 的通知也带：失败说明、网络内部错误、等审批的说明（“想用你的…，等你同意”）、提醒去授权连接器、出网预算用完；
   排队说明（端侧不在线、云侧满了）是排着等它回答的那些消息。
 - `role: event` 也带：“回复要先给所有者确认”、“有问题要问…”“问：… · 回答：…”、长期目标续到上限、助理起草了消息；
-  用户任务的状态记录（接下、交付、验收……）是交代这个任务的那条消息。所有者确认后发出的回答同样带。
-- 用户自己的消息、成员变动、插件的接力说明是 `[]`。
-- 判断一个问题做完了：`conversation.updated` 的 `reply_to` 是“此刻在处理哪些用户消息”的快照，集合一变就推；
-  上一条里有它、这一条没有，就是它做完了（同一会话里别的问题还在跑也一样）。这时 `conversation.blocked` 为真、
+  用户任务的状态记录（接下、交付、验收……）同那张卡的 `request.reply_to`：交代它的那条，加上之后动过它的那几轮在回答的消息。所有者确认后发出的回答同样带。
+- 用户自己的消息、成员与参与者变动是 `[]`。插件的接力说明（“插件「…」请 B 看一下”）带被转的那条消息有关的用户消息：
+  人发的是它自己，Agent 的回答是它在回答的。定时唤醒的那一轮和它的产物（回答、过程、委托、提问）也是 `[]`。
+- 判断一个问题做完了：`conversation.updated` 的 `working_on` 是“此刻在处理哪些用户消息”的快照，集合一变就推；
+  `finished` 里出现它，就是它做完了（同一会话里别的问题还在跑也一样）。这条事件的 `reply_to`（`working_on` + `finished`）也带着它，
+  只取 `reply_to` 里有自己这条消息的事件不会漏掉它。这时 `conversation.blocked` 为真、
   会话里有一条 `reply_to` 相同的 `role: system` 失败说明，是停在了失败上（可以续接）；否则是答完了，回答看 `role == "agent"` 且 `reply_to` 有它的那几条。
   会话详情的 `working_on` 是同一份快照：断线重连、刚打开会话时用它对上。
 
@@ -225,7 +227,7 @@ data: {"seq": null, "type": "message.delta", "ts": 1795677858.40, "data": {...}}
 | `type` | `data` 字段 | 什么时候 | 谁收得到 |
 |---|---|---|---|
 | `message.added` | `conversation_id`、`message`（消息对象，已裁剪） | 会话里多了一条消息；`message.role == "agent"` 是回答 | 看得到这个会话、也看得到这条消息的人 |
-| `conversation.updated` | `conversation`（会话对象，**推送那一刻**的样子）、`reply_to`（快照：此刻在处理的用户消息，空闲时 `[]`） | 状态、标题、默认成员、归档变了；在处理的消息集合变了（状态没变也推） | 看得到这个会话的人 |
+| `conversation.updated` | `conversation`（会话对象，**推送那一刻**的样子）、`working_on`（快照：此刻在处理的用户消息，空闲时 `[]`）、`finished`（这次从快照里出来的：做完了）、`reply_to`（两者合起来） | 状态、标题、默认成员、归档变了；在处理的消息集合变了（状态没变也推） | 看得到这个会话的人 |
 | `conversation.deleted` | `conversation_id`、`reply_to`（`[]`） | 会话被删了 | 所有用户（只带 id） |
 | `run.progress` | `context`（`seat` / `task`）、`context_id`、`agent_id`、`conversation_id`、`reply_to`、`step` | Agent 跑了一步；`context: seat` 时 `context_id` 是 `<conv_id>/<agent_id>` | 看得到过程的人（2.5） |
 | `question.updated` | `question`（提问对象，带 `reply_to`） | 有问题等这个人回答，或问题已回答、作废 | 问题交给的人、提问 Agent 的所有者 |
@@ -351,8 +353,7 @@ sequenceDiagram
     M-->>B: 200 消息（mentions = [默认 Agent]，seq = 1042）
     M->>A: 唤醒，送这条消息
     B->>M: GET /api/events?conversation={conv_id}&since=1042&until=idle
-    M-->>B: conversation.updated（自动起标题）
-    M-->>B: conversation.updated（status = thinking，reply_to = [这条消息]）
+    M-->>B: conversation.updated（status = thinking，working_on = [这条消息]，标题已按内容起好）
     A->>M: 调工具、中途说话
     M-->>B: run.progress（每一步）
     A->>M: 最终回答
@@ -361,7 +362,7 @@ sequenceDiagram
     Note over M,B: until=idle：推完这条服务端关流
 ```
 
-- 只关心这一个问题时（群聊里别人的问题可能还在跑，会话一直不回到 `idle`），看 `conversation.updated` 的 `reply_to` 快照：这条消息从里面出来就是做完了；
+- 只关心这一个问题时（群聊里别人的问题可能还在跑，会话一直不回到 `idle`），看 `conversation.updated` 的 `finished`：这条消息出现在里面就是做完了；
   `blocked` 为真时是停在了失败上。刚连上、断线重连时，会话详情的 `working_on` 是同一份快照。
 
 - 返回的 `mentions` 是 `[]` **而且** `answers` 是 `null` 时没人接（没 @ 且会话没有默认回答成员），不会有回答，不要等。`answers` 不为 `null` 时这条是在回答 Agent 的提问，它会接着做完再回答。
@@ -946,7 +947,7 @@ curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/resume $AUTH -H "Content-Ty
 续接点只记正式事件的 `seq`，遇到 `seq` 为 `null` 的跳过。
 
 `until=idle` 怎么判断做完：以 `since` 那一刻的状态为准。那时会话在忙，下一个 `idle` 就关；那时空闲，要先见到它忙（`thinking` / `waiting`）再回到 `idle` 才关。
-所以发消息后先到的那条自动起标题的 `conversation.updated` 不会让它提前关，连上之前已经做完的补推完就关。
+连上之前已经做完的，补推完就关。`status` 是推送那一刻重算的，`working_on` 不空时一定不是 `idle`。
 
 ```bash
 curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=1060&until=idle" $AUTH
@@ -982,7 +983,7 @@ data: {"seq": 1069, "type": "conversation.updated", "ts": 1795678011.3, "data": 
 
 注意：
 - 不带 `since` 会从头补发（按会话过滤也一样，补的是这个会话的历史）。
-- `conversation.updated` 里的会话对象是推送那一刻的样子（补发的旧事件也是）；整个会话做完靠 `until=idle` 关流，某个问题做完看 `reply_to` 快照。
+- `conversation.updated` 里的会话对象是推送那一刻的样子（补发的旧事件也是）；整个会话做完靠 `until=idle` 关流，某个问题做完看 `finished`。
 - 发消息返回的 `mentions` 是 `[]` **而且** `answers` 是 `null` 时没人接，等不到 `idle`。
 - 服务重启后序号从头计：手里的比服务端当前的还大时会从头补发，以会话详情的 `seq` 对齐。
 - `message.delta` 只有逐字输出的 Agent（现在是外部平台 Agent）才有；没有的照常只收到整条回答。打字机的用法见 4.9。
