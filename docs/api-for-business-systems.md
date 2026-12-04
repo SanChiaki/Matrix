@@ -973,6 +973,12 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
   这一轮没在回答任何人（定时、插件叫来看）时是 `[]`；
   委托交回后汇总的那一轮、续接的那一轮沿用原来的；委托里是委托链起点上那一轮的。
   看得到事件、看不到它所在对话的人（比如执行方 Agent 的所有者看不到发起委托的项目会话）收到的事件里**没有** `reply_to`（不变量 18）。
+  **不带 `reply_to` 的**（和哪条用户消息都无关）：项目与参与者（`project.updated`、`project.invited`、`project.left`、`project.deleted`）、
+  插件与对外页面（`plugin.records`、`plugin.violation`、`plugin.catalog`、`plugin.submission`、`release.updated`）、
+  Agent 与设备（`agent.updated`、`agent.deleted`、`public.updated`、`device.connected`、`device.disconnected`）、
+  不属于哪一轮的外部平台事件（`remote.delete_failed`：删对话时删平台副本；`remote.refused`：不是 Matrix 发起的会话的回调）、
+  只给本人的设置类（`schedule.updated`、`skills.updated`、`connection.updated`、`im.updated`）、全站的（`models.updated`、`blueprint.updated`）。
+  `request.updated` 也不带：用户任务卡片的 `request.message_id` 就是交代它的那条用户消息，作用相同。
 
 ##### 会话与消息
 
