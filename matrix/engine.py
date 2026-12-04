@@ -5013,6 +5013,8 @@ class Network:
         if renamed:
             self._emit_conv(conv)
         if answering is not None:
+            with self._lock:
+                answering.reply_to = _merge_ids(answering.reply_to, [msg.id])
             self._close_question(answering.id, "answered", answers=_free_answers(answering, msg.text), by=actor)
         for aid in targets:
             self._kick("seat", seat_id(conv.id, aid))
@@ -5488,7 +5490,7 @@ class Network:
         with self._lock:
             data = self._conv_event(conv)
             c = data["conversation"]
-            key = (tuple(data["reply_to"]), c.get("status"), c.get("title"), c.get("archived"), c.get("blocked"),
+            key = (tuple(data["working_on"]), c.get("status"), c.get("title"), c.get("archived"), c.get("blocked"),
                    c.get("agent_id"))
             if self._conv_keys.get(conv.id) == key:
                 return None
@@ -5496,12 +5498,15 @@ class Network:
             return self.bus.emit("conversation.updated", **data)
 
     def _conv_event(self, conv: Conversation) -> dict[str, Any]:
-        """conversation.updated 的 data：会话对象（摘要）+ reply_to：这个会话**此刻**在处理哪些用户消息的快照
-        （空闲时是 []）。集合一变就推（_refresh_conv），一个问题从里面出来就是它做完了（或停在了失败上，看 blocked）。"""
+        """conversation.updated 的 data：会话对象（摘要）+ working_on：这个会话**此刻**在处理哪些用户消息的快照
+        （空闲时是 []），集合一变就推（_refresh_conv）；finished：和上一条比、这次从快照里出来的（做完了，或停在了失败上，
+        看 blocked）；reply_to：和这条事件有关的消息 = working_on + finished，只盯某一条消息的人也收得到“它做完了”。"""
         with self._lock:
             now = self._working_on(conv)
+            finished = [x for x in self._conv_pushed.get(conv.id, []) if x not in now]
             self._conv_pushed[conv.id] = now
-            return {"conversation": conv.to_dict(full=False), "reply_to": now}
+            return {"conversation": conv.to_dict(full=False), "reply_to": _merge_ids(now, finished),
+                    "working_on": now, "finished": finished}
 
     def _refresh_conv(self, conv_id: str | None) -> None:
         """对话状态：thinking（有席位在跑一轮）> waiting（还有没做完的工作）> idle。
@@ -7702,8 +7707,8 @@ class Network:
             return c is not None and self.can_see_conv(c, actor)
 
         out = d  # 空的 reply_to 泄露不了什么：留着（conversation.deleted 的 [] 照样推）
-        if d.get("reply_to") and not ok(d):
-            out = {k: v for k, v in d.items() if k != "reply_to"}
+        if (d.get("reply_to") or d.get("working_on") or d.get("finished")) and not ok(d):
+            out = {k: v for k, v in d.items() if k not in ("reply_to", "working_on", "finished")}
         for key in ("task", "approval", "question", "held", "proposal", "draft", "request"):
             x = out.get(key)
             if isinstance(x, dict) and x.get("reply_to") and not ok(x):
@@ -7807,6 +7812,8 @@ class Network:
         text = str(args.get("answer", "")).strip()
         if not text:
             raise NetworkError("answer 不能为空；决定不了就用 escalate_question 转给人")
+        with self._lock:
+            q.reply_to = _merge_ids(q.reply_to, self._ctx_reply_to(ctx))
         self._close_question(q.id, "answered", answers=_free_answers(q, text[:4000]), by=ctx.agent_id)
         return f"已回答 {self._name(q.agent_id)} 的问题 {q.id}，它会在原来的工作里接着做。", False
 
@@ -8114,6 +8121,12 @@ class Network:
             raise NetworkError(f"任务 {tid} 不存在，或不是你在当前上下文中发起的委托")
         return t
 
+    def _touch_task(self, t: Task, ctx: ExecContext) -> None:
+        """委托方这一轮动了这个委托（验收、退回、续接）：把这一轮在回答的消息记进 task.reply_to（只增不减），
+        之后的任务事件、执行方返工时的过程都带上，只盯后来那条消息的人也收得到。"""
+        with self._lock:
+            t.reply_to = _merge_ids(t.reply_to, self._ctx_reply_to(ctx))
+
     def _tool_list_tasks(self, ctx: ExecContext, args: dict[str, Any]) -> tuple[str, bool]:
         parent = ctx.id if ctx.kind == "task" else None
         with self._lock:
@@ -8128,6 +8141,7 @@ class Network:
         t = self._own_task(ctx, args)
         if t.status != TaskStatus.IN_REVIEW:
             return f"任务 {t.id} 当前是 {t.status.value}，只有 in_review 的任务可以验收", True
+        self._touch_task(t, ctx)
         self._complete(t)
         return f"已接受 {t.id}。结果知识 `{t.id}:result` 可在后续委托的 share 中引用。", False
 
@@ -8140,6 +8154,7 @@ class Network:
             return "feedback 不能为空", True
         if t.revisions >= self.limits.max_revisions:
             return f"任务 {t.id} 已退回 {t.revisions} 次，达到上限；请接受，或换一个成员重新委托", True
+        self._touch_task(t, ctx)
         with self._lock:
             t.revisions += 1
             t.status, t.delivered_at = TaskStatus.RUNNING, None
@@ -8152,6 +8167,7 @@ class Network:
         t = self._own_task(ctx, args)
         if t.status != TaskStatus.FAILED:
             return f"任务 {t.id} 当前是 {t.status.value}，只有 failed 的任务可以续接", True
+        self._touch_task(t, ctx)
         reason = self._resume_task(t, str(args.get("note", "")).strip())
         if reason:
             return reason, True

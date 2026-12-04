@@ -162,7 +162,7 @@ data: {"seq": 132, "type": "message.added", "ts": 1795677856.27,
 - 会话里 Agent 的每一步（`run.progress`：工具名与输入摘要、中途的话）也在流里，可以拿来显示“正在做什么”。
 - `message.added` 且 `message.role == "agent"`：Agent 的回答（一轮结束时整条到）。会逐字输出的 Agent 另外推 `message.delta`（`seq` 为 `null`，做打字机效果用，见 [conversation-api.md](conversation-api.md) 4.9）。
 - `conversation.updated`：`conversation.status` 是 `thinking`（在回答）/ `waiting`（还有没做完的工作，如委托还没回来）/ `idle`（这一轮结束）；
-  `reply_to` 是此刻在处理的用户消息的快照，发的那条从里面出来就是它做完了。
+  `working_on` 是此刻在处理的用户消息的快照，发的那条出现在 `finished` 里就是它做完了（`reply_to` 是两者合起来，也带着它）。
 - 断了重连时带 `since=<最后收到的那条正式事件的 seq>`：`message.delta` 的 `seq` 是 `null`、不能补发，不要拿它当续接点；
   也可以先 `GET /api/conversations/{conv_id}`（返回里有 `seq`），再用它的 `seq` 接着收。
 - 不想维持长连接：发完消息后每隔一两秒 `GET /api/conversations/{conv_id}`，直到 `working_on` 里没有发的那条（或 `status` 回到 `idle`），取新增的消息。

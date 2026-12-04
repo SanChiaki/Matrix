@@ -149,8 +149,9 @@ def test_delete_removes_the_conversation_directories(tmp_path: Path):
 
 
 def test_conversation_events_say_what_they_are_working_on(tmp_path: Path):
-    """conversation.updated 的 reply_to 是快照：这个会话此刻在处理哪些用户消息，空闲时是 []；集合一变就推（状态没变也推）。
-    一个问题从里面出来就是做完了：先答完的不用等后面的。会话详情的 working_on 是同一份快照。
+    """conversation.updated 的 working_on 是快照：这个会话此刻在处理哪些用户消息，空闲时是 []；集合一变就推（状态没变也推）。
+    一个问题从里面出来就是做完了：先答完的不用等后面的，那一条的 finished 里有它；reply_to = working_on + finished，
+    只盯某一条消息的人也收得到“它做完了”。会话详情的 working_on 是同一份快照。
     conversation.deleted 带 []（空的不会被去掉）。"""
     gate, entered = threading.Event(), threading.Event()
 
@@ -172,7 +173,12 @@ def test_conversation_events_say_what_they_are_working_on(tmp_path: Path):
     assert net.conversation_detail(s.id, alice)["working_on"] == [q1.id, q2.id]
     gate.set()
     net.wait_quiet()
-    snaps = [e.data["reply_to"] for e in net.bus.since(seq) if e.type == "conversation.updated"]
+    ups = [e.data for e in net.bus.since(seq) if e.type == "conversation.updated"]
+    snaps = [d["working_on"] for d in ups]
+    assert all(d["reply_to"] == d["working_on"] + d["finished"] for d in ups)
+    done1 = next(d for d in ups if q1.id in d["finished"])                     # Q1 做完的那一条：盯 Q1 的也收得到
+    assert done1["working_on"] == [q2.id] and q1.id in done1["reply_to"]
+    assert ups[-1]["finished"] == [q2.id] and ups[-1]["reply_to"] == [q2.id]
     assert [q1.id] in snaps and [q1.id, q2.id] in snaps                       # Q2 进来：状态没变也推了一次
     assert [q2.id] in snaps                                                   # Q1 答完、Q2 还在：Q1 先出来
     assert snaps[-1] == [] and net.conversation_detail(s.id, alice)["working_on"] == []
@@ -199,7 +205,8 @@ def test_a_failed_round_leaves_the_snapshot_and_shows_as_blocked(tmp_path: Path)
     seq = net.bus.last_seq
     q = net.send_message(dm.id, "看看", background=False, actor=alice)
     last = [e.data for e in net.bus.since(seq) if e.type == "conversation.updated"][-1]
-    assert last["reply_to"] == [] and last["conversation"]["blocked"]
+    assert last["working_on"] == [] and last["finished"] == [q.id] and last["reply_to"] == [q.id]
+    assert last["conversation"]["blocked"]
     fail = next(m for m in reversed(dm.messages) if m.role == "system")
     assert fail.reply_to == [q.id]
 
@@ -344,7 +351,7 @@ def test_no_identical_conversation_updates_in_a_row(tmp_path: Path):
     for text in ("第一问", "第二问"):
         net.send_message(dm.id, text, background=False, actor=alice)
     ups = [e.data for e in net.bus.since(seq) if e.type == "conversation.updated"]
-    key = lambda d: (d["reply_to"], d["conversation"]["status"], d["conversation"]["title"])  # noqa: E731
+    key = lambda d: (d["working_on"], d["conversation"]["status"], d["conversation"]["title"])  # noqa: E731
     assert ups and all(key(x) != key(y) for x, y in zip(ups, ups[1:]))
 
 
@@ -417,3 +424,51 @@ def test_request_reply_to_grows_with_the_rounds_that_touch_it(tmp_path: Path):
     net.review_request(card["id"], True, actor=alice)                          # 看板上验收：没有这一轮
     ev = next(e for e in net.bus.since(seq) if e.type == "request.updated")
     assert net.event_view("request.updated", ev.data, alice)["request"]["reply_to"] == [ma.id, mb.id]
+
+
+def test_later_messages_join_the_objects_they_act_on(tmp_path: Path):
+    """reply_to 是“和哪些用户消息有关”：后来的消息让委托方续接一个失败的委托（这一轮在回答它），task.reply_to 加上它，
+    执行方续接那一轮的过程也带上；
+    人在对话里直接回复回答了问题，question.reply_to 加上那条回复。只盯后来那条消息的人也收得到这些变化。"""
+    from tests.test_network import is_task, pair, tid
+    from tests.test_questions import asking, when
+
+    def handler(call: ScriptCall) -> str:
+        if is_task(call):
+            if not call.resumed:
+                call.fail("RUNTIME_ERROR: boom")
+            return "结论"
+        if "续接吧" in call.prompt:
+            call.tool("retry_task", task_id=next(iter(net.store.tasks)))
+            return "续接了"
+        if call.turn == 1:
+            call.tool("delegate", agent="B", mission="查一下", expected_outcome="结论")
+            return "等"
+        return "失败了，要续接吗"
+
+    net = Network(ScriptedRuntime(handler), tmp_path, seed=False)
+    a, b, g = pair(net)
+    chat = net.project_chat(g.id)
+    ma = net.send_message(chat.id, "@A 查一下", background=False)
+    t = next(iter(net.store.tasks.values()))
+    assert t.status == TaskStatus.FAILED and t.reply_to == [ma.id]
+    seq = net.bus.last_seq
+    mb = net.send_message(chat.id, "@A 续接吧", background=False)
+    net.wait_quiet()
+    assert t.reply_to == [ma.id, mb.id]
+    evs = net.bus.since(seq)
+    assert any(mb.id in e.data["task"]["reply_to"] for e in evs if e.type == "task.updated")
+    assert any(mb.id in e.data["reply_to"] for e in evs if e.type == "runtime.invoke" and e.data.get("context_id") == t.id)
+
+    out: dict = {}
+    net2 = Network(ScriptedRuntime(asking(out)), tmp_path / "n2", seed=False)
+    alice, = users(net2, "alice@x.io")
+    x = net2.create_agent("X", "x", [], [], actor=alice)
+    dm = net2.direct_chat(x.id, actor=alice)
+    m1 = net2.send_message(dm.id, "写个报告", actor=alice)
+    q = when(lambda: net2.pending_questions(alice))[0]
+    seq = net2.bus.last_seq
+    m2 = net2.send_message(dm.id, "pdf", actor=alice)
+    net2.wait_quiet()
+    ev = next(e.data["question"] for e in net2.bus.since(seq) if e.type == "question.updated")
+    assert ev["status"] == "answered" and ev["reply_to"] == [m1.id, m2.id]

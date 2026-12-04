@@ -932,7 +932,7 @@ curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=1042&until=idle" $A
 | `stoppable` | string[] | 这个用户能终止的正在回答的 Agent（`POST …/seats/{agent_id}/stop`）：只有 @ 它的人（这一轮在回答谁的消息；没有在回答任何人时是 Agent 的所有者） |
 | `workdirs` | string[] | 这个用户看得到工作目录的 Agent：看得到这个会话的人都看得到；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者 |
 | `typing` | object | `{Agent id: {stream_id, text}}`：正在逐字输出、还没说完的那一段（看得到 `live` 的人；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者，`live` 里中途的话 `text` 一步也一样）。中途连上时先显示它，再接 `message.delta` |
-| `working_on` | string[] | 这个会话此刻在处理的用户消息（同 `conversation.updated` 的 `reply_to` 快照）：断线重连、刚打开会话时用它对上 |
+| `working_on` | string[] | 这个会话此刻在处理的用户消息（同 `conversation.updated` 的 `working_on` 快照）：断线重连、刚打开会话时用它对上 |
 | `questions` | 提问对象[] | 这个会话里等这个用户回答的提问；每项另有 `can_answer` |
 | `senders` | object | `{用户 id: 邮箱}`：消息里出现过的发送人 |
 | `seq` | integer | 这份详情对应的事件序号：用 `GET /api/events?conversation=<id>&since=<seq>` 接着收，不漏（最多重复一条，按 `id` 去重） |
@@ -1049,7 +1049,7 @@ Agent 运行中向人提了问题（提问对象，`status=pending`）时，它�
 retry: 2000
 
 id: 1061
-data: {"seq": 1061, "type": "conversation.updated", "ts": 1795678002.2, "data": {"reply_to": ["msg-0b850190"], "conversation": {"id": "conv-fdfe42ba", "status": "thinking", ...}}}
+data: {"seq": 1061, "type": "conversation.updated", "ts": 1795678002.2, "data": {"reply_to": ["msg-0b850190"], "working_on": ["msg-0b850190"], "finished": [], "conversation": {"id": "conv-fdfe42ba", "status": "thinking", ...}}}
 
 data: {"seq": null, "type": "message.delta", "ts": 1795678004.1, "data": {"conversation_id": "conv-fdfe42ba", "stream_id": "st-7c1a90e2", "offset": 0, "text": "打车费凭", ...}}
 
@@ -1105,27 +1105,30 @@ data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conve
 - 这条连接 15 秒没推东西时发一行注释 `: keepalive` 保活；反向代理不要缓冲这条路径（[reverse-proxy.md](reverse-proxy.md)）。
 - 服务停止时所有连接立即结束（浏览器会按 `retry` 重连）。
 - 回答在一轮结束时整条到（`message.added`）。委托出去时 Agent 可能先回一条（“已交给…”），委托回来再回一条：按 `reply_to` 对到问题。
-- **一个问题什么时候做完**：`conversation.updated` 的 `reply_to` 是“此刻在处理哪些用户消息”的快照，集合一变就推；这个问题从里面出来，就是它做完了
-  （`blocked` 为真时是停在了失败上）。群聊里别人的问题还在跑时会话不会回到 `idle`，所以只关心自己这个问题时看快照，比等 `idle` 准。
+- **一个问题什么时候做完**：`conversation.updated` 的 `finished` 里出现它，就是它做完了（`blocked` 为真时是停在了失败上）。
+  `working_on` 是“此刻在处理哪些用户消息”的快照，集合一变就推，`finished` 是这一次从快照里出来的。
+  群聊里别人的问题还在跑时会话不会回到 `idle`，所以只关心自己这个问题时看 `finished`，比等 `idle` 准。
 - 会逐字输出的 Agent（现在是外部平台 Agent）另外推 `message.delta`：按 `stream_id` + `offset` 拼起来显示，回复到了用它换掉（结构见事件参考）。
-- `conversation.updated` 里的会话对象是**推送那一刻**的样子（补发的旧事件也是），不是事件发生时的；整个会话做完用 `until=idle` 关流，某个问题做完看 `reply_to` 快照。
+- `conversation.updated` 里的会话对象是**推送那一刻**的样子（补发的旧事件也是），不是事件发生时的；整个会话做完用 `until=idle` 关流，某个问题做完看 `finished`。
 
 **哪些事件带 `reply_to`**
 
-`reply_to` 是消息 id 数组，说这个事件对应哪条（哪几条）用户消息，含义同消息的 `reply_to`（细节见“事件参考”的通用规则）。
+`reply_to` 是消息 id 数组：**这个事件和哪几条用户消息有关**（细节见“事件参考”的通用规则）。业务系统只关心自己发的某一条时，
+取 `reply_to` 里有它的事件就够了，不会漏：后来的消息又动了早先的对象（交付一个早先交代的任务、续接一个委托、回答一个问题），
+那条消息会加进对象的 `reply_to`；一个问题做完的那条 `conversation.updated` 也带着它。唯一的例外是你自己发的那条 `message.added`（`[]`，你已经有它）。
 看得到事件、看不到它所在会话的人（比如执行方 Agent 的所有者看不到发起委托的项目会话）收到的事件里**没有**这个字段（不变量 18）。
 
 | 事件 | 带不带 | 在哪里 | 取值 |
 |---|---|---|---|
 | `message.added` | 带 | `data.message.reply_to` | Agent 的回答、系统的失败说明、出自某一轮的事件消息（草稿、确认卡提示等）：那一轮在回答的消息；用户任务的进展消息：同那张卡的 `request.reply_to`；人发的消息、成员变动等：`[]` |
-| `conversation.updated` | 带 | `data.reply_to` | **快照**：这个会话此刻在处理的用户消息（正在跑的那一轮、收件箱里排着的、没做完的委托），空闲时 `[]`；集合一变就推一条（状态没变也推） |
+| `conversation.updated` | 带 | `data.reply_to` | `working_on` + `finished`：此刻在处理的（正在跑的那一轮、收件箱里排着的、没做完的委托），加上这一次刚做完的。另有 `data.working_on`（快照，空闲时 `[]`，集合一变就推一条，状态没变也推）、`data.finished`（和上一条比，这次从快照里出来的） |
 | `conversation.deleted` | 带 | `data.reply_to` | 总是 `[]`（只有归档、空闲的会话能删） |
 | `message.delta`（临时事件） | 带 | `data.reply_to` | 正在输出的这一轮在回答的消息 |
 | `run.progress`、`run.stopping` | 带 | `data.reply_to` | 这一轮在回答的消息；委托里是委托链起点那一轮的 |
 | 运行细节：`runtime.invoke`、`tool.call`、`run.retry`、`skills.shadowed`、`connector.suggested`、`authority.violation`、`approval.refused`、`home.conflict`、`file.fetched`、`remote.file`、`gateway.budget`、`remote.upload_failed`、`remote.files_fallback` | 带 | `data.reply_to` | 同 `run.progress` |
-| `task.created` / `task.updated` | 带 | `data.task.reply_to` | 委托链起点那一轮在回答的消息（建委托时定下，之后不变） |
+| `task.created` / `task.updated` | 带 | `data.task.reply_to` | 委托链起点那一轮在回答的消息，加上之后委托方验收、退回、续接它的那几轮在回答的消息（只增不减；执行方返工、续接那一轮的过程也带上） |
 | `knowledge.shared` | 带 | `data.reply_to` | 随委托共享：那个委托的；在对话里直接共享：这一轮的 |
-| `question.updated` | 带 | `data.question.reply_to` | 提问的那一轮在回答的消息 |
+| `question.updated` | 带 | `data.question.reply_to` | 提问的那一轮在回答的消息；人在对话里直接回复回答了它时加上那条回复，委托方 Agent 回答时加上它那一轮在回答的消息 |
 | `approval.updated` | 带 | `data.approval.reply_to` | 申请审批的那一轮在回答的消息 |
 | `held.updated` | 带 | `data.held.reply_to` | 被拦下等确认的那条回复或交付对应的消息 |
 | `proposal.updated` | 带 | `data.proposal.reply_to` | 提议的那一轮在回答的消息 |
@@ -1140,9 +1143,10 @@ data: {"seq": 1068, "type": "message.added", "ts": 1795678011.3, "data": {"conve
 
 几种取值的情况：
 
-- **`[]`**：这一轮没在回答任何人（定时、插件叫来看）；`conversation.updated` 在会话空闲时。
-- **多个 id**：一轮把收件箱里排着的几条一起答了；委托交回后汇总的那一轮、续接的那一轮沿用原来的；`conversation.updated` 的快照里同时在处理几条。
-- **判断一个问题做完**：盯 `conversation.updated` 的 `reply_to`，那条消息的 id 从里面出来就是做完了；会话对象 `blocked` 为真、
+- **`[]`**：这一轮没在回答任何人（定时、插件叫来看）；`conversation.updated` 在会话空闲、也没有刚做完的时候。
+- **多个 id**：一轮把收件箱里排着的几条一起答了；委托交回后汇总的那一轮、续接的那一轮沿用原来的；
+  对象被后来的消息动过（任务卡、委托、问题）；`conversation.updated` 同时在处理几条。
+- **判断一个问题做完**：`conversation.updated` 的 `finished` 里有那条消息的 id，就是做完了；会话对象 `blocked` 为真、
   有一条 `reply_to` 相同的 `role: system` 失败说明时，是停在了失败上，否则是答完了。
 
 **错误**
@@ -1197,9 +1201,11 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 - 下面表格里的“示例”只写 `data` 部分，省略的字段写作 `…`。
 - **`reply_to`：这个事件对应哪条（哪几条）用户消息**。凡是出自某一轮、某个委托的事件都带它（消息 id 数组，同消息的 `reply_to`）；
   每种事件带不带、在哪个字段里，见事件流一节的“哪些事件带 `reply_to`”表。
-  会话事件也带：`conversation.updated` 的 `reply_to` 是这个会话**此刻**在处理哪些用户消息的**快照**（空闲时 `[]`），
-  这个集合一变就推一条（状态没变也推）；**一个问题从集合里出来，就是它做完了**，不用等同一会话里别的问题。
-  出来的原因看会话对象：`blocked` 为真、有一条 `reply_to` 相同的 `role: system` 失败说明，是停在了失败上；否则是答完了。
+  对象（任务卡、委托、问题）被后来的消息动过时，那条消息也加进对象的 `reply_to`（只增不减）。
+  会话事件也带：`conversation.updated` 的 `working_on` 是这个会话**此刻**在处理哪些用户消息的**快照**（空闲时 `[]`），
+  这个集合一变就推一条（状态没变也推）；`finished` 是这次从快照里出来的，**一个问题出现在 `finished` 里，就是它做完了**，
+  不用等同一会话里别的问题；`reply_to` 是两者合起来。
+  做完的原因看会话对象：`blocked` 为真、有一条 `reply_to` 相同的 `role: system` 失败说明，是停在了失败上；否则是答完了。
   会话详情的 `working_on` 是同一份快照（断线重连时用它对上）。`conversation.deleted` 是 `[]`（只有归档、空闲的会话能删）。
   这一轮没在回答任何人（定时、插件叫来看）时是 `[]`；
   委托交回后汇总的那一轮、续接的那一轮沿用原来的；委托里是委托链起点上那一轮的。
@@ -1211,7 +1217,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | 事件 | 稳定程度 | 含义 | 谁收得到 | `data` 结构 | 示例（`data`） |
 |---|---|---|---|---|---|
 | `message.added` | 稳定 | 对话里多了一条消息（人发的、Agent 的回答、系统说明、成员变动等事件） | 看得到这个对话、也看得到这条消息的人（消息带 `audience` 的只给那几个人，如审批说明只给决定人、“有问题要问…”只给问题交给的人） | `conversation_id`：string，哪个对话<br>`message`：消息对象，已按这个用户裁剪（见下方“消息的裁剪”） | `{"conversation_id": "conv-fdfe42ba", "message": {"id": "msg-91f0", "role": "agent", "text": "打车费凭发票和行程单报销……", "agent_id": "agent-b5b043fe", "user_id": null, "mentions": [], "attachments": [], "steps": [], "wake": [], "task_ids": [], "answers": null, "reply_to": ["msg-0b850190"], "stream_id": "st-7c1a90e2", "ts": 1795678011.3}}` |
-| `conversation.updated` | 稳定 | 对话的状态（`idle` / `thinking` / `waiting`）、标题、默认成员、归档、中断变了 | 看得到这个对话的人 | `conversation`：会话对象（摘要），`seats` 只含这个用户能管的 Agent，`resumable` 是他能续接的<br>`reply_to`：string[]，快照：这个会话此刻在处理的用户消息（正在跑的那一轮、收件箱里排着的、没做完的委托），空闲时 `[]`。集合变了就推一条（状态没变也推）；一个问题从里面出来就是做完了（`blocked` 时是停在失败上） | `{"reply_to": ["msg-0b850190"], "conversation": {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe", "title": "出差的打车费怎么报", "owner_id": "user-05730ea0", "status": "idle", "archived": false, "blocked": false, "resumable": [], "message_count": 4, "last_message": "打车费凭发票……", "seats": {}, "created_at": 1795677856.26, "updated_at": 1795678011.3}}` |
+| `conversation.updated` | 稳定 | 对话的状态（`idle` / `thinking` / `waiting`）、标题、默认成员、归档、中断变了 | 看得到这个对话的人 | `conversation`：会话对象（摘要），`seats` 只含这个用户能管的 Agent，`resumable` 是他能续接的<br>`working_on`：string[]，快照：这个会话此刻在处理的用户消息（正在跑的那一轮、收件箱里排着的、没做完的委托），空闲时 `[]`。集合变了就推一条（状态没变也推）<br>`finished`：string[]，和上一条比、这次从快照里出来的：一个问题在这里出现就是做完了（`blocked` 时是停在失败上）<br>`reply_to`：string[]，`working_on` + `finished` | `{"reply_to": ["msg-0b850190"], "working_on": [], "finished": ["msg-0b850190"], "conversation": {"id": "conv-fdfe42ba", "kind": "session", "project_id": "prj-2ed74cc5", "agent_id": "agent-b5b043fe", "title": "出差的打车费怎么报", "owner_id": "user-05730ea0", "status": "idle", "archived": false, "blocked": false, "resumable": [], "message_count": 4, "last_message": "打车费凭发票……", "seats": {}, "created_at": 1795677856.26, "updated_at": 1795678011.3}}` |
 | `message.delta` | 稳定 | **临时事件**：Agent 正在逐字输出的一段又多了几个字，做打字机效果用 | 同 `run.progress`；这一轮读过这个人不该看的资料（回复要先给所有者确认，不变量 22）时只给所有者 | `context` / `context_id`、`agent_id`、`conversation_id`、`reply_to`、`stream_id`、`offset`、`text`、`done`、`discarded`（见下方“逐字输出”） | `{"context": "seat", "context_id": "conv-fdfe42ba/agent-b5b043fe", "agent_id": "agent-b5b043fe", "conversation_id": "conv-fdfe42ba", "stream_id": "st-7c1a90e2", "offset": 6, "text": "和行程单报销，", "done": false, "discarded": false}` |
 | `conversation.deleted` | 稳定 | 对话被删了 | 所有用户（对话已经不在，只带 id，不泄露内容） | `conversation_id`：string<br>`reply_to`：`[]`（只有归档、空闲的会话能删，没有在处理的消息） | `{"conversation_id": "conv-fdfe42ba", "reply_to": []}` |
 
