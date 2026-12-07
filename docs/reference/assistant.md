@@ -48,7 +48,7 @@
 
 - `Routine`（旧名 `Schedule`，仍存在 `store.schedules`）：`cron`（五段，最低每分钟一次）或一次性的 `at`，加时区 `tz`（IANA 名，空 = 服务器本地时间；不指定时用这个人的时区 `User.tz`）、
   结束时间 `end_at`、推送会话 `conversation_id`（空 = 主会话；新建默认新开一个会话，标题“定时：<名字>”）、`catch_up`；`created_by` 是 `user`、`signup` 或助理。
-  设计见 [docs/scheduled-tasks.md](../scheduled-tasks.md)（R1 已实现）。
+  功能说明见 [docs/scheduled-tasks.md](../scheduled-tasks.md)。
   Agent 用定时工具按人的话建、改、删（见下面“定时工具”）；
   人在助理对话的“助理与定时”里新建、修改（名字、指令、时间、时区、结束时间、执行的 Agent、结果放在哪个会话）、开关、删除：
   `POST /api/schedules`、`PATCH` / `DELETE /api/schedules/<id>`、`GET /api/schedules`（带 `next_run_at`、`last_run`、推送会话）、
@@ -75,7 +75,7 @@
 
 ## 项目定时：执行者是项目里的一个 Agent 或一个角色，结果推给推送人（不变量 29）
 
-设计见 [scheduled-tasks.md](../scheduled-tasks.md)（R2）。和个人定时是同一个 `Routine`（`scope="project"`、`project_id`），共用调度、补跑、执行记录。
+功能说明见 [scheduled-tasks.md](../scheduled-tasks.md)。和个人定时是同一个 `Routine`（`scope="project"`、`project_id`），共用调度、补跑、执行记录。
 
 - **建**：项目参与者都能建（`POST /api/routines` 带 `project_id`，或 `Network.create_routine`）。执行者 `agent_id`（项目里的任何一个 Agent 成员，共享项目里可以是别人的）与
   `role`（`Project.roles` 的 key 或名字）二选一；推送人 `recipients` 是 `"all"`（默认，跟着项目参与者走）或一个或多个现在的参与者（用户 id 或邮箱）；
