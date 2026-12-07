@@ -5907,7 +5907,7 @@ class Network:
                         s.enabled, s.paused_reason = False, "conversation_gone"
                         if (home := self._owner_home(s)) is not None:
                             self._home_event(home, f"定时「{s.title}」的推送会话不在了（被归档或删除），已停用："
-                                                   "在“助理与定时”里改一个推送会话再打开")
+                                                   "到“定时任务”里改一个推送会话再打开")
                             homes.append(home)
                         raise NetworkError("推送会话已经不在了（被归档或删除）：选一个推送会话再打开")
                 else:
@@ -6064,11 +6064,14 @@ class Network:
                                        "这一轮没有正常结束", agent_id=agent_id)
 
     def _owner_home(self, s: Schedule) -> Conversation | None:
-        """调用方持有锁。个人定时出事时告诉所有者的地方：他的助理对话（没有就开一个）；没有助理或助理不开放私聊时
-        退到执行 Agent 的私聊主会话（没开过就是 None）。"""
+        """调用方持有锁。个人定时出事时告诉所有者的地方：他的助理对话；没有助理或助理不开放私聊时退到执行 Agent 的私聊主会话
+        （都是没有就开一个，调用方锁外发 conversation.updated）。执行 Agent 也不开放私聊时为 None：定时页面上看得到停用原因。"""
         asst = self.assistant_of(s.owner_id)
         if asst is not None and asst.chat_enabled:
             return self._ensure_dm(asst, s.owner_id)
+        a = self.store.agents.get(s.agent_id)
+        if a is not None and a.chat_enabled and a.owner_id == s.owner_id:
+            return self._ensure_dm(a, s.owner_id)
         return self._dm_of(s.agent_id, s.owner_id)
 
     def _wake_lost(self, s: Schedule, reason: str) -> list[tuple[str, dict[str, Any]]]:

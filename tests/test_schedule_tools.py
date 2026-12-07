@@ -333,7 +333,8 @@ def test_lost_wakes_tell_the_owner(tmp_path: Path):
     seen = _capture(net)
     net.run_schedules((wake.at or 0) + 6 * 3600)  # 停了 6 小时：超过补跑的宽限
     assert wake.id not in net.store.schedules
-    assert wake.id not in Path(net.store.path).read_text(encoding="utf-8")  # 删掉也落了盘
+    again = Network(ScriptedRuntime(bot), tmp_path, seed=False)  # 删掉也落了盘：重启后不会回来（不管存在哪）
+    assert wake.id not in again.store.schedules
     assert any(m.role == "event" and "叫醒「看看构建结果」错过了" in m.text for m in home.messages)
     assert any(ev == "conversation.updated" and d["conversation"]["id"] == home.id for ev, d in seen)
 
@@ -373,6 +374,26 @@ def test_failure_notes_go_to_the_assistant_chat(tmp_path: Path):
     assert s2.paused_reason == "failures"
     assert any(m.role == "event" and "「晚报」连续 3 次没成功" in m.text for m in home.messages)
     assert any(ev == "conversation.updated" and d["conversation"]["id"] == home.id for ev, d in seen)
+
+
+def test_failure_note_without_assistant_opens_the_agent_dm(tmp_path: Path):
+    """没有助理、也没开过和执行 Agent 的私聊：提示不丢，开一个和它的私聊主会话记在那里；提示指向“定时任务”页。"""
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    x = net.create_agent("X", "杂事", [], [], actor=alice)
+    v = net.create_schedule(alice, "早报", "x", cron="0 8 * * *", agent_id=x.id)
+    s = net.store.schedules[v["id"]]
+    with net._lock:
+        net.store.users[alice].assistant_id = None
+        net.store.conversations[s.conversation_id].archived = True
+        primary = net._dm_of(x.id, alice)
+        del net.store.conversations[primary.id]
+    seen = _capture(net)
+    net.run_schedules(time.mktime((2026, 10, 26, 8, 0, 0, 0, 0, -1)))
+    dm = net._dm_of(x.id, alice)
+    assert s.paused_reason == "conversation_gone" and dm is not None and dm.id != primary.id
+    note = [m.text for m in dm.messages if m.role == "event"][-1]
+    assert "推送会话不在了" in note and "到“定时任务”里" in note and "助理与定时" not in note
+    assert any(ev == "conversation.updated" and d["conversation"]["id"] == dm.id for ev, d in seen)
 
 
 def test_routine_count_events(tmp_path: Path):
