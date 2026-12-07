@@ -188,7 +188,7 @@ TOOL_GUIDE: dict[str, str] = {
                        "project 可以只看一个项目）：id、什么时候、执行者、推送人、推送会话、是否启用。"),
     "update_schedule": ("按人的话改一个定时（schedule_id，其余同 schedule，只写要改的；enabled：true / false 开关；"
                         "end_at 写 none 去掉结束时间；conversation 多一个 keep）。项目定时只有推送人与主持人能改。"),
-    "cancel_schedule": "按人的话删掉一个定时（schedule_id）。项目定时只有推送人与主持人能删。",
+    "cancel_schedule": "按人的话删掉一个定时（schedule_id）。项目定时只有推送人与主持人能删；你在这个会话里设的叫醒不用人交代也能取消。",
     "wake_me": ("过一会儿回来接着看（after_minutes：过多少分钟；或 at：到点时间，写法同 schedule；note：到时候要做什么，写给你自己）："
                 "到点时网络在这个会话里唤醒你，带上 note。不需要人交代，同一个会话里最多 3 个没到点的；叫醒的那一轮没有人交代，"
                 "只能把结果回复在这里。"),

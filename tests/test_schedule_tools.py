@@ -191,12 +191,124 @@ def test_wake_me_comes_back_to_the_same_seat(tmp_path: Path):
     net.wait_quiet()
     assert any("看看构建结果" in p for p in bot.prompts) and "这一轮没有人交代给你" in bot.results[-1]
     assert chat.messages[-1].role == "agent" and chat.messages[-1].agent_id == w.id
-    assert not wakes[0].enabled  # 一次性的，到过点就停
+    assert wakes[0].id not in net.store.schedules and not net.store.runs_of(wakes[0].id)  # 用过就删，不占名额
 
     sess = net.create_session(g.id, actor=bob, agent=b.id)
     bot.results.clear()
     say(net, sess.id, "@W 等等再看", bob)
     assert bot.results and all("所有者看不到" in r for r in bot.results)
+
+
+def test_wake_is_dropped_when_the_agent_left_the_project(tmp_path: Path):
+    """叫醒到点时 Agent 已经不在项目里：不在群聊里说话，取消，所有者的助理对话里留一句；送不到的叫醒不留着重试。
+    到过点超过一天还留着的叫醒（旧数据）在 run_schedules 里清掉。"""
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    chat = net._project_chat(g)
+    bot.plans = {"等等": [("wake_me", {"after_minutes": "5", "note": "看看构建结果"})]}
+    say(net, chat.id, "@W 等等再看", bob)
+    wake = next(x for x in net.store.schedules.values() if x.wake)
+    net.remove_member(g.id, w.id, actor=alice)
+    n = len(chat.messages)
+    bot.prompts.clear()
+    net.run_schedules((wake.at or 0) + 1)
+    net.wait_quiet()
+    assert not any("看看构建结果" in p for p in bot.prompts) and len(chat.messages) == n
+    assert wake.id not in net.store.schedules
+    home = net.home_of(alice)
+    assert any(m.role == "event" and "叫醒「看看构建结果」没送到" in m.text and "已不在项目「P」" in m.text
+               for m in home.messages)
+
+    old = net.create_schedule(alice, "旧叫醒", "x", at=time.time() + 60, agent_id=w.id)
+    s = net.store.schedules[old["id"]]
+    s.wake, s.enabled, s.last_fired = True, False, time.time() - 2 * 86400
+    keep = net.create_schedule(alice, "人建的", "x", at=time.time() + 60, agent_id=w.id)
+    net.store.schedules[keep["id"]].last_fired = time.time() - 2 * 86400  # 人建的一次性定时照旧留着
+    net.run_schedules(time.time())
+    assert old["id"] not in net.store.schedules and keep["id"] in net.store.schedules
+
+
+def test_keep_is_only_for_updates(tmp_path: Path):
+    """新建时推送会话不能写 keep（工具与接口都拒）：那样建出来的定时没有推送会话。"""
+    import pytest
+    from matrix.engine import NetworkError
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    bot.plans = {"周报": [("schedule", {"title": "周报", "instruction": "x", "cron": "0 9 * * 1", "conversation": "keep"})]}
+    say(net, net._project_chat(g).id, "@W 出周报", bob)
+    assert "keep 只在 update_schedule 里用" in bot.results[-1]
+    with pytest.raises(NetworkError, match="keep 只在修改时用"):
+        net.create_routine(bob, "周报", "x", project_id=g.id, cron="0 9 * * 1", agent_id="W", conversation="keep")
+    assert not any(x.scope == "project" for x in net.store.schedules.values())
+
+
+def test_rounds_without_requester_list_and_cancel_own_wakes(tmp_path: Path):
+    """没有下发人的一轮：私聊按对话的主人列个人定时；项目里按 Agent 的所有者，只列这个项目的；
+    自己在这个会话里设的叫醒列得出（标“叫醒自己”），不需要下发人就能取消。"""
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    chat = net._project_chat(g)
+    q = net.create_project("Q", "", [w.id], actor=alice)
+    other = net.create_routine(alice, "Q 的周报", "x", project_id=q.id, cron="0 9 * * 1", agent_id="W")
+    x = net.create_agent("X", "杂事", [], [], actor=alice)
+    mine = net.create_schedule(alice, "早报", "x", cron="0 8 * * *", agent_id=x.id)
+    bot.plans = {"等等": [("wake_me", {"after_minutes": "600", "note": "再看看"})]}
+    say(net, chat.id, "@W 等等再看", bob)
+    wake = next(s for s in net.store.schedules.values() if s.wake)
+    v = net.create_routine(alice, "群里提醒", "x", project_id=g.id, cron="0 9 * * 1", agent_id="W", conversation="chat")
+    bot.on_fire = [("list_schedules", {}), ("cancel_schedule", {"schedule_id": wake.id})]
+    bot.results.clear()
+    for s in net.store.schedules.values():
+        s.enabled = s.id == v["id"]
+    assert net.run_schedules(MONDAY_9) == 1
+    net.wait_quiet()
+    listed, cancelled = bot.results[-2:]
+    assert v["id"] in listed and wake.id in listed and "叫醒自己" in listed
+    assert other["id"] not in listed and mine["id"] not in listed
+    assert cancelled.startswith("已取消叫醒") and wake.id not in net.store.schedules
+
+    net.store.schedules[mine["id"]].enabled = True  # X 的早报到点：在 alice 和 X 的私聊里，列得出 alice 的个人定时
+    bot.on_fire = [("list_schedules", {})]
+    bot.results.clear()
+    net.run_schedules(time.mktime((2026, 10, 26, 8, 0, 0, 0, 0, -1)))
+    net.wait_quiet()
+    assert mine["id"] in bot.results[-1]
+
+
+def test_agent_names_resolve_where_they_are_looked_up(tmp_path: Path):
+    """个人定时只在交代的人自己的 Agent 里按名字找；项目定时只在项目成员里找，成员可以是别人拉进来的（bob 的 B）；
+    项目里有两个同名的（旧数据）要写 id。"""
+    import pytest
+    from matrix.engine import NetworkError
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    v = net.create_routine(alice, "接口", "x", project_id=g.id, cron="0 9 * * 1", agent_id="b")  # 名字不分大小写
+    assert net.store.schedules[v["id"]].agent_id == b.id
+    outside = net.create_agent("Z", "x", [], [], actor=bob)
+    with pytest.raises(NetworkError, match="不是项目「P」的成员"):
+        net.create_routine(alice, "x", "x", project_id=g.id, cron="0 9 * * 1", agent_id="Z")
+    x = net.create_agent("X", "杂事", [], [], actor=alice)
+    dm = net.direct_chat(x.id, actor=alice)
+    bot.plans = {"让 Z": [("schedule", {"title": "x", "instruction": "x", "cron": "0 9 * * *", "agent": "Z"})]}
+    say(net, dm.id, "让 Z 每天看看", alice)
+    assert "他没有叫 Z 的 Agent" in bot.results[-1]
+    net.add_member(g.id, outside.id, actor=bob)
+    outside.name = "W"  # 改名查重之前留下的同名
+    with pytest.raises(NetworkError, match="2 个叫 W 的成员"):
+        net.create_routine(alice, "x", "x", project_id=g.id, cron="0 9 * * 1", agent_id="W")
+    assert net.create_routine(alice, "x", "x", project_id=g.id, cron="0 9 * * 1", agent_id=w.id)["id"]
+
+
+def test_update_here_falls_back_to_a_new_conversation(tmp_path: Path):
+    """改个人定时写 conversation=here，但现在的会话不是交代的人和执行 Agent 的私聊：和新建一样另开一个，并说明。"""
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    v = net.create_schedule(alice, "早报", "x", cron="0 8 * * *", agent_id=w.id)
+    x = net.create_agent("X", "杂事", [], [], actor=alice)
+    dm = net.direct_chat(x.id, actor=alice)
+    bot.plans = {"放这": [("update_schedule", {"schedule_id": v["id"], "conversation": "here"})],
+                 "换给": [("update_schedule", {"schedule_id": v["id"], "agent": "X", "conversation": "here"})]}
+    say(net, dm.id, "结果放这里", alice)
+    s = net.store.schedules[v["id"]]
+    assert "结果改放在新开的会话「定时：" in bot.results[-1]
+    assert s.conversation_id and s.conversation_id != dm.id
+    say(net, dm.id, "换给 X，结果放这里", alice)
+    assert s.agent_id == x.id and s.conversation_id in ("", dm.id) and "新开的会话" not in bot.results[-1]
 
 
 def test_routines_page_entry_points(tmp_path: Path):

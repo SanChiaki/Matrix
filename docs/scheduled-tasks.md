@@ -498,13 +498,15 @@ R2 实现与上文的出入（2026-12-04）：投进席位的收件箱项沿用 
 Agent 工具 `schedule` 还只能建个人定时（R4 已补上）。实现说明见 [reference/assistant.md](reference/assistant.md)“项目定时”，测试 `tests/test_project_routines.py`。
 
 R3 实现与上文的出入（2026-12-04）：插件的定时触发不建 `Routine`（R1），所以“定时任务”页里没有插件生成的定时，仍在「插件」页里看；
-详情里的执行记录不带“用量”（用量台账没有按定时记）、没有“改动记录”，只写第几版；项目页的入口在群聊的成员栏里；列表与详情按看的人的时区（`User.tz`，没有就用浏览器的）显示。
+详情里的执行记录不带“用量”（用量台账没有按定时记）、没有“改动记录”，只写第几版；项目页的入口在群聊的成员栏里；列表与详情按看的人的时区（`User.tz`，没有就用浏览器的）显示；
+从项目入口进来按项目筛选，点侧栏的“定时任务”看全部；项目页的“定时任务（n）”跟着 `routine.updated` 重新数。
 实现说明见 [reference/assistant.md](reference/assistant.md)“项目定时”。
 
 R4 实现与上文的出入（2026-12-04）：工具的时间是 `cron`、`at`（`2026-12-05 09:00`，按时区）、`after_minutes` 三选一，`end_at` 同 `at` 的写法、改的时候写 `none` 去掉；
 `conversation` 多一个 `here`（现在这个会话）；“插件触发叫来的轮次”按消息上的 `Message.triggered` 认（插件页面经人确认发出的不算）；
 `wake_me` 是一个 `Routine(wake=True)`，记在 Agent 的所有者名下、所有者在定时列表里看得到，只在所有者看得到的会话里能用；
-工具碰得到的定时按所在的会话收窄（项目里只有这个项目的）。实现说明见 [reference/assistant.md](reference/assistant.md)“定时工具”，测试 `tests/test_schedule_tools.py`。
+工具碰得到的定时按所在的会话收窄（项目里只有这个项目的），自己在这个会话里设的叫醒除外；叫醒用过就删，送不到不重试；
+新建时推送会话不能写 `keep`。实现说明见 [reference/assistant.md](reference/assistant.md)“定时工具”，测试 `tests/test_schedule_tools.py`。
 
 ## 15. 待定
 

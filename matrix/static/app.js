@@ -297,6 +297,7 @@ function route() {
     const page = hash.match(/^project-([^/]+)(?:\/(.+))?$/), rel = hash.match(/^release-(.+)$/), bp = hash.match(/^blueprint-(.+)$/);
     const rts = hash.match(/^routines-(.+)$/);  // #routines-<项目>：“定时任务”页按这个项目筛选（项目页的入口）
     if (rts) { S.routineFilter = { filter: "", project: rts[1] }; S.routines = null; }
+    else if (hash === "routines" && S.routineFilter.project) { S.routineFilter = { ...S.routineFilter, project: "" }; S.routines = null; }  // 侧栏入口：看全部
     if (page?.[2]) S.pendingTab = decodeURIComponent(page[2]);
     S.convId = null; S.conv = null;
     S.projectSel = page ? page[1] : null; S.projectEdit = false;
@@ -613,6 +614,7 @@ function onEvent(ev) {
   if (ev.type === "schedule.updated" || ev.type === "routine.updated") {  // 定时变了：助理与定时、“定时任务”页、项目页的计数
     if (ev.type === "schedule.updated") loadSchedules();
     if (S.view === "routines") { S.routineRuns = null; loadRoutines(); } else S.routines = null;
+    if (ev.project_id) refreshRoutineCount(ev.project_id);
     return;
   }
   if (ev.type === "im.updated") { loadIm(); return; }
@@ -3226,6 +3228,17 @@ function bindProposals(root) {
       catch (err) { $(".error", f).textContent = err.message; }
     });
   });
+}
+
+// 项目页“定时任务（n）”的计数：项目定时建了、删了、改了以后重新数一遍（快照里的数不跟着事件变）
+async function refreshRoutineCount(pid) {
+  try {
+    const list = await api(`/api/routines?project_id=${encodeURIComponent(pid)}`);
+    const g = proj(pid);
+    if (!g) return;
+    g.routine_count = (list.routines || list || []).length;
+    if (S.conv?.project_id === pid && !$("#members-panel").hidden) renderMembers();
+  } catch { /* 看不到这个项目了：不管 */ }
 }
 
 // ---------- 侧栏：成员 / 委托详情 ----------
