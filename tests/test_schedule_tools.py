@@ -327,9 +327,13 @@ def test_lost_wakes_tell_the_owner(tmp_path: Path):
     bot.plans = {"等等": [("wake_me", {"after_minutes": "5", "note": "看看构建结果"})]}
     say(net, chat.id, "@W 等等再看", bob)
     wake = next(x for x in net.store.schedules.values() if x.wake)
+    for x in [x for x in net.store.schedules.values() if not x.wake]:  # 只剩这个叫醒：这一次没有别的要保存
+        del net.store.schedules[x.id]
+    net.store.save()
     seen = _capture(net)
     net.run_schedules((wake.at or 0) + 6 * 3600)  # 停了 6 小时：超过补跑的宽限
     assert wake.id not in net.store.schedules
+    assert wake.id not in Path(net.store.path).read_text(encoding="utf-8")  # 删掉也落了盘
     assert any(m.role == "event" and "叫醒「看看构建结果」错过了" in m.text for m in home.messages)
     assert any(ev == "conversation.updated" and d["conversation"]["id"] == home.id for ev, d in seen)
 
@@ -341,6 +345,34 @@ def test_lost_wakes_tell_the_owner(tmp_path: Path):
     assert wake.id not in net.store.schedules
     note = [m.text for m in home.messages if m.role == "event" and "叫醒" in m.text][-1]
     assert "会话已经不在了" in note and "「」" not in note  # 删项目时群聊归档、脱离项目
+
+
+def test_failure_notes_go_to_the_assistant_chat(tmp_path: Path):
+    """个人定时唤醒的不是助理（X）：连续失败、推送会话不在了的提示记在所有者的助理对话里（不是和 X 的私聊），
+    并发 conversation.updated。"""
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    x = net.create_agent("X", "杂事", [], [], actor=alice)
+    v = net.create_schedule(alice, "早报", "x", cron="0 8 * * *", agent_id=x.id)
+    s = net.store.schedules[v["id"]]
+    home = net.home_of(alice)
+    seen = _capture(net)
+    with net._lock:
+        net.store.conversations[s.conversation_id].archived = True
+    net.run_schedules(time.mktime((2026, 10, 26, 8, 0, 0, 0, 0, -1)))
+    assert s.paused_reason == "conversation_gone"
+    assert any(m.role == "event" and "推送会话不在了" in m.text for m in home.messages)
+    assert any(ev == "conversation.updated" and d["conversation"]["id"] == home.id for ev, d in seen)
+
+    v2 = net.create_schedule(alice, "晚报", "x", cron="0 20 * * *", agent_id=x.id, conversation="main")
+    s2 = net.store.schedules[v2["id"]]
+    s2.failures = 2
+    with net._lock:
+        net._seat(net._dm_of(x.id, alice), x.id).blocked = "运行失败"
+    seen.clear()
+    net.run_schedules(time.mktime((2026, 10, 26, 20, 0, 0, 0, 0, -1)))
+    assert s2.paused_reason == "failures"
+    assert any(m.role == "event" and "「晚报」连续 3 次没成功" in m.text for m in home.messages)
+    assert any(ev == "conversation.updated" and d["conversation"]["id"] == home.id for ev, d in seen)
 
 
 def test_routine_count_events(tmp_path: Path):

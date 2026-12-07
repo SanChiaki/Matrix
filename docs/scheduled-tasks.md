@@ -406,7 +406,7 @@ wake_me(after_minutes | at, note)                       -> routine id
 ```
 
 - 只有这一轮**有下发人**时能建、改、删定时，建的定时 `created_by_user` 是下发人，能做的事按下发人在第 6 节的权限；
-  没有下发人的轮次（定时轮次、插件触发叫来的）只能用 `wake_me` 与 `list_schedules`。这样定时不会自己生出新的定时。
+  没有下发人的轮次（定时轮次、插件触发叫来的）只能用 `wake_me` 与 `list_schedules`，以及取消自己在这个会话里设的叫醒。这样定时不会自己生出新的定时。
 - 必须返回 id：工具说明里写明“没拿到 id 就是没建成，不要在回复里答应”；建之前向人复述一遍：做什么、什么时间（时区）、推送给谁、结果在哪个会话。
 - `wake_me`：到点往当前席位的收件箱投一条，提示词带 `note`；同一席位最多 3 个没到点的；这一轮没有下发人。
 
@@ -416,7 +416,7 @@ wake_me(after_minutes | at, note)                       -> routine id
 
 ```
 GET    /api/routines?scope=&project_id=&filter=    filter：mine | inbox（推送给我）| my_agents | paused
-POST   /api/routines                               建；没给 conversation_id 时按默认新开会话，返回里带上
+POST   /api/routines                               建；推送会话字段是 conversation（new | chat | 会话 id，不能写 keep），没给时新开会话，返回里带上
 GET    /api/routines/{id}
 PATCH  /api/routines/{id}                          改任何可写字段与 enabled；改执行者（agent_id / role 二选一）、推送人、推送会话时按第 4、5、6 节校验
 PUT    /api/routines/{id}/agents/{agent_id}        {participate: bool}：执行 Agent 的所有者把自己的 Agent 从角色定时里拿掉 / 放回
@@ -506,7 +506,9 @@ R4 实现与上文的出入（2026-12-04）：工具的时间是 `cron`、`at`�
 `conversation` 多一个 `here`（现在这个会话）；“插件触发叫来的轮次”按消息上的 `Message.triggered` 认（插件页面经人确认发出的不算）；
 `wake_me` 是一个 `Routine(wake=True)`，记在 Agent 的所有者名下、所有者在定时列表里看得到，只在所有者看得到的会话里能用；
 工具碰得到的定时按所在的会话收窄（项目里只有这个项目的），自己在这个会话里设的叫醒除外；叫醒用过就删，送不到不重试；
-新建时推送会话不能写 `keep`。实现说明见 [reference/assistant.md](reference/assistant.md)“定时工具”，测试 `tests/test_schedule_tools.py`。
+新建时推送会话不能写 `keep`；`wake_me` 不按 3.1 推给“那个对话能看的人”，只记在 Agent 的所有者名下、只有他看得到；
+没有下发人的轮次除了 `list_schedules`、`wake_me`，还能用 `cancel_schedule` 取消自己在这个会话里设的叫醒；
+叫醒没了、定时连续失败、推送会话不在了的提示都记在所有者的助理对话里。实现说明见 [reference/assistant.md](reference/assistant.md)“定时工具”，测试 `tests/test_schedule_tools.py`。
 
 ## 15. 待定
 

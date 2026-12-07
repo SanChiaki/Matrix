@@ -1,2 +1,0 @@
-warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
-/home/user/Matrix/.venv/bin/python3: can't open file '/home/user/Matrix/serve.py': [Errno 2] No such file or directory

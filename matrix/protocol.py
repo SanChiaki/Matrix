@@ -295,7 +295,7 @@ def _routines(project: bool, home: bool) -> list[str]:
         *(f"- `{MCP_PREFIX}{name}`：{TOOL_GUIDE[name]}" for name in ROUTINE_TOOLS),
         f"- {where}",
         "- 建、改、删定时只在这一轮有人交代给你时能用，记在交代的人名下、按他的权限；定时到点、插件叫来的轮次没有人交代，"
-        "只能 list_schedules 与 wake_me。人没要求就不要建。",
+        "只能 list_schedules、wake_me，以及用 cancel_schedule 取消你自己在这个会话里设的叫醒。人没要求就不要建。",
         "- 建之前先向人复述一遍：做什么、什么时间（哪个时区）、推送给谁、结果在哪个会话。工具返回里有定时 id 才是建成了；"
         "没拿到 id 就是没建成，不要在回复里答应。",
     ]

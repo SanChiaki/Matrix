@@ -15,3 +15,5 @@ build/
 dist/
 # 部署方按 deploy/sandboxd.example.json 写的沙箱管理器配置
 deploy/sandboxd.json
+# 本地跑服务留下的日志
+*.log
