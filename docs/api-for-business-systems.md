@@ -122,6 +122,7 @@ curl https://matrix.corp.example/api/me \
 | `model_preset` | string? | 选的预置模型 id；`null` = 默认模型 |
 | `device_runtime` | string? | 绑定的设备 id（`dev-…`，见第四节的[设备](#3-设备端侧连接器)）；`null` = 在平台云侧运行 |
 | `harness` | string? | 在设备上用哪个 harness（驱动）；`null` = 设备的默认，云侧的 Agent 总是 `null` |
+| `workspace` | string? | 关联的 dsh 工作区 id（设备对象的 `workspaces.dsh` 里的）；`null` = 不关联，每个对话一个 Matrix 的工作目录 |
 | `timeout_s` | integer? | 每轮运行超时（秒）；`null` = 不限制 |
 | `max_delegations` | integer? | 每次被 @ 最多委托几次；`null` = 不限制 |
 | `owner_id` | string | 所有者的用户 id |
@@ -139,6 +140,7 @@ curl https://matrix.corp.example/api/me \
 | `name` | string | 设备名 |
 | `hostname` | string | 连接器报告的主机名，只用于展示 |
 | `harnesses` | string[] | 最近一次报告的 harness，第一个是默认；设备离线时仍按它选 |
+| `workspaces` | object | 最近一次报告的 dsh 工作区：`{"dsh": [{id, title, path, default}]}`，顺序同 dsh 侧栏；没有 dsh、旧连接器为 `{}` |
 | `online` | boolean | 现在连着没有 |
 | `revoked` | boolean | 吊销了没有 |
 | `last_seen_at` | number? | 最近一次连上的时间；没连过为 `null` |
@@ -330,6 +332,7 @@ Agent 属于创建它的用户（所有者），只有所有者能改、能删�
 | `model_preset` | string? | 否（`null`：默认模型） | 预置模型的 id，取自 `GET /api/models`；只用于平台云侧的 Agent |
 | `device_runtime` | string? | 否（`null`：平台云侧） | 让它在用户自己的某台设备上运行：设备 id，取自 `GET /api/devices`，必须是这个用户的 |
 | `harness` | string?，≤40 | 否（`null`：设备的默认） | 设备上的哪个 harness，必须在设备的 `harnesses` 里；不给 `device_runtime` 时不能给 |
+| `workspace` | string?，≤128 | 否（`null`：不关联） | 关联设备上 dsh 的一个工作区（id，取自设备对象的 `workspaces.dsh`）：dsh 就在那个工作区的目录里跑。只能给跑 dsh 的设备 Agent |
 | `timeout_s` | integer?，≥1 | 否（`null`：不限制） | 每轮运行超时（秒） |
 | `max_delegations` | integer?，≥1 | 否（`null`：不限制） | 每次被 @ 最多委托几次 |
 
@@ -344,6 +347,7 @@ Agent 属于创建它的用户（所有者），只有所有者能改、能删�
 | 409 | `没有配置预置模型` 等 | `model_preset` 不可用（设备上的 Agent 不能用预置模型） |
 | 409 | `设备 … 不存在或属于别人` | `device_runtime` 不是这个用户的设备 |
 | 409 | `设备 … 上没有 …` / `未知的 harness：…` / `平台云侧运行内置 dsh，不能选 harness…` | `harness` 不对 |
+| 409 | `只有 dsh 有工作区…` / `设备 … 的 dsh 里没有这个工作区…` / `只有跑在设备上的 dsh 才能关联…` | `workspace` 不对 |
 | 422 | | 缺 `name` / `description`、长度不对 |
 
 ```bash
@@ -379,6 +383,7 @@ curl -X POST $MATRIX/api/agents $AUTH -H "Content-Type: application/json" -d '{
 | `model_preset` | string? | 换预置模型；`null` = 改回默认模型 |
 | `device_runtime` | string? | 换到某台设备上运行；`null` = 改回平台云侧（`harness` 一并清掉）。公共 Agent、外部平台的 Agent 不能换到设备上 |
 | `harness` | string? | 换设备上的 harness；只给它时沿用原来的设备 |
+| `workspace` | string? | 换关联的 dsh 工作区；`null` = 不再关联。换设备或 harness 而没给它时，原来的关联清掉 |
 | `timeout_s` | integer? | `null` = 改回不限制 |
 | `max_delegations` | integer? | `null` = 改回不限制 |
 
@@ -454,6 +459,7 @@ curl -X PATCH $MATRIX/api/agents/agent-b5b043fe $AUTH -H "Content-Type: applicat
 | `authority` | string[] | 否（`[]`） | 同 `POST /api/agents` |
 | `chat_enabled` | boolean | 否（`true`） | |
 | `harness` | string?，≤40 | 否（`null`：设备的默认） | 设备上的哪个 harness，必须是服务器认得的 |
+| `workspace` | string?，≤128 | 否（`null`） | 关联的 dsh 工作区 id；`matrix-connect setup --agent-workspace` 在本机按标题或目录查好再填 |
 | `timeout_s` | integer?，≥1 | 否（`null`） | |
 | `max_delegations` | integer?，≥1 | 否（`null`） | |
 

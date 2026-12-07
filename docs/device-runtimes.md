@@ -311,6 +311,28 @@ matrix-connect setup <服务器>
 - **工作目录的位置**：端侧在所有者配置的根目录下，形如 `<root>/<agent>/<conversation>/`。
   服务器只保存一个不透明的 `workdir_ref`，不拼路径。
 
+### 4.1 关联 dsh 工作区（已实现）
+
+dsh 自己有“工作区”（参照 dsh，research: deepseek-harness#workspaces）：宿主登记的一个本机目录（按真实路径比对）、
+一个标题和一份会话账本，存在 `$DSH_HOME/storages`（默认 `~/.dsh`），只由 dsh 的桌面端 / 网页端宿主管理，对模型不可见。
+会话要同时满足两条才归到某个工作区：会话的启动目录**就是**工作区目录（子目录不算），并且是宿主在建会话时把它挂进去的。
+`dsh headless` 不挂；dsh 的存储没有跨进程锁。
+
+按官方概念对齐，跑 dsh 的设备 Agent 可以关联一个 dsh 工作区（`AgentNode.workspace`，存的是 dsh 的工作区 id）：
+
+- **从哪选**：dsh 驱动只读本机的登记（`drivers/dsh.py` 的 `read_workspaces`，`workspace.json` 或按记录分文件的
+  `workspace/` 目录），握手时随 `runtimes[].workspaces` 报 `{id, title, path, default}`；服务器存在 `Device.workspaces`，
+  Agent 页按它让所有者选。一键创建时 `setup --agent-workspace <标题 | 目录 | id>` 在本机查好 id 再随配对申请带上。
+- **怎么跑**：`run.request.workspace` 只带 id；连接器按 id 现读登记得到目录（不信网络给的路径），dsh 就在那个目录里启动，
+  Agent 改的就是所有者在 dsh 里打开这个工作区看到的文件，dsh 会话记的启动目录也是它。Matrix 自己的东西
+  （下发的只读副本、`agent-home/`、覆盖层、事件文件）放进工作区里的 `.matrix/`（带一个忽略一切的 `.gitignore`），
+  不碰用户的同名目录；提示词末尾说明这层前缀，网络工具收到的路径去掉 `.matrix/`。`file.fetch` 不回传 `.matrix/` 里的文件。
+- **排队**：同一个工作区只有一个目录，连接器让落在它上面的运行一轮一轮来（不失败）。
+- **换工作区**：换设备或 harness 时关联清掉；会话记在别的目录下时（换过工作区）dsh 不肯续接，驱动从新会话开始，长期记忆在私有目录里不受影响。
+- **旧连接器**：握手没声明 `dsh-workspaces` 时服务器不派关联了工作区的运行（报错要求升级），免得旧连接器照旧在 `<root>/…` 里跑。
+- **还没做（等 dsh 支持）**：让这些会话出现在 dsh 侧栏那个工作区下。只有 dsh 宿主能把会话挂进工作区，Matrix 不写 dsh 的存储；
+  可行的路是 dsh 给 headless 加一个指定工作区的参数，或改成经正在运行的 dsh 宿主的接口建会话。现在它们在侧栏里是“未分组”。
+
 ---
 
 ## 5. 可达性：状态，不是故障

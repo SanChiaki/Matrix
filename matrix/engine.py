@@ -43,7 +43,7 @@ from .models import (AGENT_HOME as HOME_DIR, ABILITY_TOOLS, ARCHIVE_TOOLS, CHAT_
                      Conversation, Decision, Delegation, Draft, Held, KnowledgeItem, Message, Project, Proposal, Question,
                      Release, ResourceRef, SandboxRecord,
                      Schedule, Seat, Task, TaskStatus, TERMINAL, UserRequest, attachment_rel, new_id, seat_id)
-from .protocol import (build_notice_prompt, format_file_sources, format_remote_files, build_seat_prompt, build_task_prompt, format_archive, format_chat,
+from .protocol import (workspace_note, build_notice_prompt, format_file_sources, format_remote_files, build_seat_prompt, build_task_prompt, format_archive, format_chat,
                        format_abilities, format_decision, format_delivery, format_home_state, format_now, format_request_detail,
                        format_schedule_notice, format_session_state, format_failure, format_failure_notice, format_ledger, format_open_requests,
                        format_goal_limit, format_goal_round, format_note, format_proposal_notice, format_question_notice, format_request_changes, format_rewrite, format_route,
@@ -58,7 +58,7 @@ from .mcp_client import MCPError, RemoteMCP, server_config
 from .vault import Vault, VaultError
 from .auth import Enrollments, Pairings
 from .workdir import DELIVERIES, discard
-from .device import DeviceRuntime
+from .device import WORKSPACE_ID_RE, DeviceRuntime
 from .checkpoints import (BLOB_MAX, SHA_RE, CheckpointStore, ContentStore, Uploads, pack_session, unit_rel)
 from .egress_ca import EgressCA
 from .gateway import BUDGET, PLACEHOLDER as GATEWAY_PLACEHOLDER, Gateway
@@ -528,13 +528,15 @@ class Network:
                      model_preset: str | None = None,
                      device_runtime: str | None = None, harness: str | None = None,
                      timeout_s: int | None = None, max_delegations: int | None = None,
-                     actor: str | None = None) -> AgentNode:
+                     workspace: str | None = None, actor: str | None = None) -> AgentNode:
         with self._lock:
             self._check_device_runtime(device_runtime, actor)
             self._check_harness(device_runtime or None, harness or None)
+            self._check_workspace(device_runtime or None, harness or None, workspace or None)
             a = self._new_agent(name, description, capabilities, authority, chat_enabled, model, "human", actor,
                                 model_preset=model_preset, device_runtime=device_runtime or None,
                                 harness=harness or None)
+            a.workspace = workspace or None
             a.timeout_s, a.max_delegations = _clean_limit(timeout_s), _clean_limit(max_delegations)
             self.store.save()
         self.bus.emit("agent.updated", agent=a.to_dict())
@@ -577,10 +579,16 @@ class Network:
                 self._check_device_runtime(device, actor)
                 self._check_harness(device, harness)
                 moved = (device is None) != (a.device_runtime is None)
+                if (device, harness) != (a.device_runtime, a.harness) and "workspace" not in fields:
+                    a.workspace = None  # 工作区是那台设备上那个 dsh 的：换了位置就不再适用
                 a.device_runtime, a.harness = device, harness
                 if moved and "model" not in fields and "model_preset" not in fields:
                     # 云侧 ↔ 端侧：模型的取值范围不同，原来的选择能沿用就沿用，不能就改回默认
                     self._set_model(a, a.model, None if device else a.model_preset, strict=False)
+            if "workspace" in fields:  # 显式传空 = 不再关联，回到 Matrix 自己的工作目录
+                ws = fields.pop("workspace") or None
+                self._check_workspace(a.device_runtime, a.harness, ws)
+                a.workspace = ws
             if "model" in fields or "model_preset" in fields:  # 两个都没给 / 为空 = 改回默认模型
                 self._set_model(a, fields.pop("model", None), fields.pop("model_preset", None))
             for k in LIMIT_FIELDS:  # 运行上限：显式传 None = 改回不限制
@@ -683,6 +691,23 @@ class Network:
         d = self.store.devices.get(device_id)
         if d is not None and d.harnesses and harness not in d.harnesses:
             raise NetworkError(f"设备 {d.name} 上没有 {harness}（它报告的是 {'、'.join(d.harnesses)}）")
+
+    def _check_workspace(self, device_id: str | None, harness: str | None, workspace: str | None) -> None:
+        """dsh 工作区（docs/device-runtimes.md 第 4.1 节）：只给绑到设备、跑 dsh 的 Agent；设备报告过工作区时必须在其中。
+        还没连过的设备（一键创建时）不知道有哪些，先按格式收下，运行时连接器找不到就报错。调用方持有锁。"""
+        if not workspace:
+            return
+        if not device_id:
+            raise NetworkError("只有跑在设备上的 dsh 才能关联 dsh 工作区；先选一台设备")
+        if not WORKSPACE_ID_RE.match(workspace):
+            raise NetworkError(f"工作区 id 不对：{workspace!r}")
+        effective = harness or self._default_harness(device_id)
+        if effective and effective != "dsh":
+            raise NetworkError(f"只有 dsh 有工作区（这个 Agent 用的是 {HARNESSES.get(effective, effective)}）")
+        d = self.store.devices.get(device_id)
+        known = d.workspaces.get("dsh") if d is not None else None
+        if known is not None and workspace not in {w.get("id") for w in known}:
+            raise NetworkError(f"设备 {d.name} 的 dsh 里没有这个工作区（先在 dsh 里添加，连接器重连后再选）")
 
     def delete_agent(self, agent_id: str, actor: str | None = None) -> None:
         with self._lock:
@@ -5645,6 +5670,7 @@ class Network:
             device = self.store.devices.get(name)
             if device is not None and info is not None:
                 device.harnesses = list(info.harnesses)  # 离线时 UI 仍按它让人选 harness
+                device.workspaces = {h: [dict(w) for w in ws] for h, ws in (getattr(info, "workspaces", None) or {}).items()}
                 if info.connectors is not None:  # 旧客户端不报告：网络这边什么也不动
                     self._device_connections(name, info.connectors)
             for a in self.store.agents.values():
@@ -7057,7 +7083,7 @@ class Network:
         return hidden, [f for f in files if f not in hide and flow.is_mixed(labels, f)]
 
     def _tool_open_note(self, ctx: ExecContext, args: dict[str, Any]) -> tuple[str, bool]:
-        rel = str(args.get("path", "")).strip().removeprefix("./").removeprefix(f"{HOME_DIR}/")
+        rel = _unmount(str(args.get("path", "")).strip()).removeprefix(f"{HOME_DIR}/")
         if ctx.service and rel in ctx.hidden:  # 服务面只用公共资料：维护面以外写下的笔记不给（不变量 27）
             return f"{rel} 不是公共资料：公共 Agent 服务时只能用维护人在维护面整理的资料", True
         if rel not in ctx.hidden:
@@ -7333,6 +7359,8 @@ class Network:
                 remote_call = self._remote_call(ctx, agent) if agent.remote else None
             if remote_call is not None:  # 附件不在平台的工作目录里：按平台的方式交过去，再告诉它这一轮有哪些、怎么拿
                 prompt += self._hand_remote_files(ctx, agent, remote_call, token, session_id)
+            if agent.device_runtime and agent.workspace:  # 在 dsh 工作区里跑：Matrix 的副本都在 ./.matrix/ 下
+                prompt += workspace_note()
             extra: dict[str, Any] = {}
             blobs: list[Material] = []
             if sandboxed:
@@ -7343,6 +7371,7 @@ class Network:
                                               on_event=on_event, timeout_s=timeout_s, model=self.run_model(agent),
                                               approvals=approvals, questions=questions, materials=materials, home=home,
                                               harness=agent.harness, cancel=cancel, connectors=connectors,
+                                              workspace=agent.workspace if agent.device_runtime else None,
                                               local_connectors=[c.connector_id for c in conns if c.where != "cloud"],
                                               llm_provider=llm_provider, env=llm_env,
                                               fetch=None if agent.device_runtime else self.fetch.policy(),
@@ -8132,7 +8161,7 @@ class Network:
             mine = {attachment_rel(a): a for a in self._attachments_for(ctx)}
         out: list[dict[str, Any]] = []
         for raw in _as_lines(value):
-            rel = raw.strip("`'\" ").removeprefix("./")
+            rel = _unmount(raw.strip("`'\" "))
             if rel.startswith("stg_"):
                 with ctx.lock:
                     item = ctx.staged.get(rel)
@@ -9727,7 +9756,7 @@ class Network:
     # 它的工作目录在平台上，云侧拷进工作目录的 project/、deliveries/ 它看不到，附件也只能让平台去取。
     # 提示词只列清单，用到哪个读哪个：内容作为工具结果返回，不随请求推送，平台也不用有收文件的方式。
     def _tool_read_matrix_file(self, ctx: ExecContext, args: dict[str, Any]) -> tuple[str, bool]:
-        ref = str(args.get("ref", "")).strip().removeprefix("./")
+        ref = _unmount(str(args.get("ref", "")).strip())
         try:
             offset = max(0, int(args.get("offset") or 0))
             limit = max(1, min(int(args.get("limit") or READ_LIMIT), READ_LIMIT))
@@ -11136,6 +11165,12 @@ NOTE_DEFERRED = ("`{path}` 来自别的场合，会在下一轮交给你。读�
 FLOW_REFUSED = ("这个会话读过来自{where}的资料，{tool} 会让项目里当时不在场的人看到，网络不放行（不是违规）。"
                 "要用就写进你的回复，由你的所有者确认后发出；或者不用那些资料。")
 WEEKDAYS = "一二三四五六日"
+def _unmount(rel: str) -> str:
+    """Agent 写的相对路径：去掉 `./`；在 dsh 工作区里跑的 Agent 看到的副本在 `./.matrix/` 下，也去掉这一层。"""
+    rel = rel.removeprefix("./")
+    return rel.removeprefix(".matrix/")
+
+
 UPDATABLE_AGENT_FIELDS = ("name", "description", "capabilities", "authority", "chat_enabled")
 LIMIT_FIELDS = ("timeout_s", "max_delegations")
 
