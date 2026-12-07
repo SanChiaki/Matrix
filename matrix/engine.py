@@ -314,6 +314,7 @@ class Network:
         self._drafts: dict[str, dict[str, Any]] = {}
         self._status_log: dict[str, list[tuple[int, str]]] = {}  # 对话 → 最近的状态变化（事件序号, 新状态），不持久化
         self._running: set[str] = set()   # 正在跑一轮的执行上下文 id
+        self._lost_notes: list[tuple[str, dict[str, Any]]] = []  # _due_personal 里错过的叫醒：run_schedules 锁外发
         self._pending_convs: list[Conversation] = []  # 定时任务新开的推送会话：放锁后发 conversation.updated
         self._seat_runs: dict[str, set[str]] = {}  # 正在跑的席位 → 这一轮送进去的定时执行记录 id（判断“上一次还在跑”）
         self._waking = 0                   # 一轮结束后正在唤醒排队的沙箱运行（还没登记进 _running）：wait_quiet 也要等
@@ -3110,12 +3111,13 @@ class Network:
                             st["last_minute"] = minute
                             due.append((g.id, name, tr.key))
             personal, changed = self._due_personal(now)
-            pruned = self._prune_wakes()
+            lost, self._lost_notes = self._lost_notes, []
+            pruned = self._prune_wakes(now)
             if personal or due or changed or pruned:
                 self.store.save()
             changed_notes = [n for i in changed if i in self.store.schedules
                              for n in self._routine_notes(self.store.schedules[i])]
-        self._emit_notes(changed_notes)
+        self._emit_notes(changed_notes + lost)
         for s in pruned:
             self.bus.emit("schedule.updated", user_id=s.owner_id, schedule={"id": s.id, "deleted": True})
         for pid, name, key in due:
@@ -5274,7 +5276,12 @@ class Network:
                 choice = "chat"
             aid = changes.get("agent_id") or s.agent_id
             if personal and choice == conv.id and not (conv.kind == "dm" and conv.owner_id == s.owner_id and conv.agent_id == aid):
-                choice, moved = "new", "现在这个会话放不了它的结果（不是交代的人和执行 Agent 的私聊），"  # 同 schedule：另开一个
+                moved = "现在这个会话放不了它的结果（不是交代的人和执行 Agent 的私聊），"
+                with self._lock:  # 已经有自己的会话（和执行 Agent 的、不是主会话）：沿用，不再多开
+                    cur = self.store.conversations.get(s.conversation_id) if s.conversation_id else None
+                    own = cur is not None and cur.kind == "dm" and cur.owner_id == s.owner_id \
+                        and cur.agent_id == aid and not cur.archived
+                choice = "keep" if own else "new"  # 同 schedule：另开一个
             changes["conversation"] = choice
         if not changes:
             return "没写要改什么", True
@@ -5284,7 +5291,8 @@ class Network:
             text = self._tool_routine_line(s, issuer)
             where = self._schedule_target(s) if moved else None
         if moved and where is not None:
-            moved += f"结果改放在新开的会话「{where.title}」里。"
+            moved += (f"仍放在「{where.title}」里。" if changes["conversation"] == "keep"
+                      else f"结果改放在新开的会话「{where.title}」里。")
         return f"已改好定时 {text}。{moved}", False
 
     def _tool_cancel_schedule(self, ctx: ExecContext, args: dict[str, Any]) -> tuple[str, bool]:
@@ -5415,12 +5423,13 @@ class Network:
             raise NetworkError("只有推送人和主持人能改、停、删这个定时，或现在跑一次")
         return s
 
-    def _routine_notes(self, s: Schedule) -> list[tuple[str, dict[str, Any]]]:
+    def _routine_notes(self, s: Schedule, count_changed: bool = False) -> list[tuple[str, dict[str, Any]]]:
         """调用方持有锁。定时变了要发的事件：个人定时照发 schedule.updated（结构不变）；项目定时发 routine.updated，
-        _event_view 按看的人现算视图。"""
+        _event_view 按看的人现算视图。count_changed：项目的定时个数变了（建、删），前端据此重数项目页的“定时任务（n）”。"""
         if s.scope != "project":
             return [("schedule.updated", {"user_id": s.owner_id, "schedule": self.schedule_view(s)})]
-        return [("routine.updated", {"routine_id": s.id, "project_id": s.project_id})]
+        return [("routine.updated", {"routine_id": s.id, "project_id": s.project_id,
+                                     **({"count_changed": True} if count_changed else {})})]
 
     def _emit_notes(self, notes: list[tuple[str, dict[str, Any]]]) -> None:
         for ev, data in notes:
@@ -5603,7 +5612,7 @@ class Network:
             by = f"让 {self._name(created_by)} " if created_by in self.store.agents else ""
             chat = self._routine_event(s, f"{self._email(actor)} {by}新建了定时任务「{s.title}」：{_when_text(s)}")
             self.store.save()
-            view, notes = self.routine_view(s, actor), self._routine_notes(s)
+            view, notes = self.routine_view(s, actor), self._routine_notes(s, count_changed=True)
         self._flush_convs()
         self._emit_notes(notes)
         if chat is not None:
@@ -5721,7 +5730,8 @@ class Network:
             self.store.save()
         for c in convs:
             self.bus.emit("conversation.updated", conversation=c.to_dict(full=False))
-        self.bus.emit("routine.updated", routine_id=s.id, project_id=s.project_id, deleted=True, users=users)
+        self.bus.emit("routine.updated", routine_id=s.id, project_id=s.project_id, deleted=True, count_changed=True,
+                      users=users)
         if chat is not None:
             self.bus.emit("conversation.updated", conversation=chat.to_dict(full=False))
 
@@ -5808,7 +5818,7 @@ class Network:
         minute = int(now // 60) * 60
         due: list[tuple[str, float, bool]] = []
         changed: list[str] = []
-        for s in self.store.schedules.values():
+        for s in list(self.store.schedules.values()):  # 错过的叫醒在循环里删掉
             if not s.enabled:
                 continue
             if s.end_at is not None and now >= s.end_at:
@@ -5822,6 +5832,8 @@ class Network:
                 s.last_due, s.enabled, s.paused_reason = s.at, False, "ended"
                 if late < 60 or (s.catch_up and late <= rt.GRACE_MAX_S):
                     due.append((s.id, s.at, late >= 60))
+                elif s.wake:  # 错过的叫醒：过了几个小时再回来看多半已经过时，不补，告诉所有者
+                    self._lost_notes += self._wake_lost(s, "错过了（服务停着，超过了补跑的宽限）")
                 else:
                     s.last_fired = now
                     self._record_run(s.id, s.owner_id, s.at, revision=s.revision, status="missed",
@@ -5881,6 +5893,8 @@ class Network:
                                    agent_id=s.agent_id, catch_up=catch_up)
             s.last_fired = now
             a = self.store.agents.get(s.agent_id)
+            lost: list[tuple[str, dict[str, Any]]] = []
+            homes: list[Conversation] = []  # 助理对话里记了一条：锁外发 conversation.updated
             try:
                 if a is None or a.owner_id != s.owner_id:
                     raise NetworkError("执行的 Agent 已不在")
@@ -5893,13 +5907,16 @@ class Network:
                         if (home := self._dm_of(s.agent_id, s.owner_id)) is not None:
                             self._home_event(home, f"定时「{s.title}」的推送会话不在了（被归档或删除），已停用："
                                                    "在“助理与定时”里改一个推送会话再打开")
+                            homes.append(home)
                         raise NetworkError("推送会话已经不在了（被归档或删除）：选一个推送会话再打开")
                 else:
                     conv = self._ensure_dm(a, s.owner_id)
                 if conv.project_id:  # 推送会话在项目里（叫醒）：Agent 离开了项目就不能再在那里说话
                     g = self.store.projects.get(conv.project_id)
-                    if g is None or a.id not in g.member_ids:
-                        raise NetworkError(f"{a.name} 已不在项目「{g.name if g else ''}」里")
+                    if g is None:
+                        raise NetworkError("项目已经删除")
+                    if a.id not in g.member_ids:
+                        raise NetworkError(f"{a.name} 已不在项目「{g.name}」里")
                 seat = self._seat(conv, a.id)
                 sid = seat_id(conv.id, a.id)
                 run.conversation_id = conv.id
@@ -5918,16 +5935,17 @@ class Network:
             except NetworkError as e:
                 run.status, run.reason, run.finished_at = "failed", str(e), now
                 if s.wake:  # 叫醒送不到：不留着重试，取消，告诉所有者
-                    self._drop_wake(s)
-                    asst = self.assistant_of(s.owner_id)  # 告诉所有者：记在他的助理对话里
-                    if asst is not None and asst.chat_enabled:
-                        self._home_event(self._ensure_dm(asst, s.owner_id),
-                                         f"{a.name if a else '已删除的 Agent'} 的叫醒「{s.instruction[:40]}」没送到（{e}），取消了")
-                else:
-                    self._schedule_failed(s, str(e))
+                    lost = self._wake_lost(s, f"没送到（{e}）")
+                elif (home := self._schedule_failed(s, str(e))) is not None:
+                    homes.append(home)
             self.store.save()
-            view = {"id": s.id, "deleted": True} if s.id not in self.store.schedules else self.schedule_view(s)
-        self.bus.emit("schedule.updated", user_id=s.owner_id, schedule=view)
+            view = None if s.wake and s.id not in self.store.schedules else self.schedule_view(s)
+            homes_d = [c.to_dict(full=False) for c in homes]
+        if view is not None:
+            self.bus.emit("schedule.updated", user_id=s.owner_id, schedule=view)
+        self._emit_notes(lost)
+        for d in homes_d:
+            self.bus.emit("conversation.updated", conversation=d)
         if kick:
             self._kick("seat", kick)
         return kick is not None
@@ -6044,28 +6062,43 @@ class Network:
             self._finish_schedule_runs([{"kind": "schedule", "run_id": rid} for rid in left], "error",
                                        "这一轮没有正常结束", agent_id=agent_id)
 
+    def _wake_lost(self, s: Schedule, reason: str) -> list[tuple[str, dict[str, Any]]]:
+        """调用方持有锁。叫醒送不到、错过了：不留着重试，删掉，在所有者的助理对话里记一条；返回锁外要发的事件。"""
+        a = self.store.agents.get(s.agent_id)
+        self._drop_wake(s)
+        notes: list[tuple[str, dict[str, Any]]] = [
+            ("schedule.updated", {"user_id": s.owner_id, "schedule": {"id": s.id, "deleted": True}})]
+        asst = self.assistant_of(s.owner_id)
+        if asst is not None and asst.chat_enabled:
+            home = self._ensure_dm(asst, s.owner_id)  # 还没有就开一个：conversation.updated 一并让前端知道
+            self._home_event(home, f"{a.name if a else '已删除的 Agent'} 的叫醒「{s.instruction[:40]}」{reason}，取消了")
+            notes.append(("conversation.updated", {"conversation": home.to_dict(full=False)}))
+        return notes
+
     def _drop_wake(self, s: Schedule) -> None:
         """调用方持有锁。删掉一个叫醒与它的执行记录。"""
         self.store.schedules.pop(s.id, None)
         self.store.drop_runs(s.id)
 
-    def _prune_wakes(self) -> list[Schedule]:
+    def _prune_wakes(self, now: float) -> list[Schedule]:
         """调用方持有锁。到过点超过一天还留着的叫醒（那一轮没正常结束、旧数据里用过的）：删掉。"""
         old = [s for s in self.store.schedules.values()
-               if s.wake and s.last_fired is not None and s.last_fired < time.time() - 86400]
+               if s.wake and s.last_fired is not None and s.last_fired < now - 86400]
         for s in old:
             self._drop_wake(s)
         return old
 
-    def _schedule_failed(self, s: Schedule, error: str) -> None:
-        """调用方持有锁。连续失败计数，到 3 次停用并在主会话记一条。"""
+    def _schedule_failed(self, s: Schedule, error: str) -> Conversation | None:
+        """调用方持有锁。连续失败计数，到 3 次停用并在主会话记一条；返回记了一条的会话（调用方锁外发 conversation.updated）。"""
         s.failures, s.error = s.failures + 1, error
         if s.failures >= 3 and s.enabled:
             s.enabled, s.paused_reason = False, "failures"
             if s.scope == "project":
-                self._routine_event(s, f"定时任务「{s.title}」连续 3 次没成功（{s.error}），已暂停：推送人看看原因再打开")
-            elif (home := self._dm_of(s.agent_id, s.owner_id)) is not None:
+                return self._routine_event(s, f"定时任务「{s.title}」连续 3 次没成功（{s.error}），已暂停：推送人看看原因再打开")
+            if (home := self._dm_of(s.agent_id, s.owner_id)) is not None:
                 self._home_event(home, f"定时「{s.title}」连续 3 次没成功（{s.error}），已停用")
+                return home
+        return None
 
     def _finish_schedule_runs(self, items: list[dict[str, Any]], status: str, error: str = "",
                               agent_id: str = "") -> None:
@@ -6109,7 +6142,8 @@ class Network:
                     notes.append(("schedule.updated", {"user_id": s.owner_id, "schedule": {"id": s.id, "deleted": True}}))
                     continue
                 if final in ("error", "failed"):
-                    self._schedule_failed(s, why or "运行失败")
+                    if (c := self._schedule_failed(s, why or "运行失败")) is not None:
+                        convs.append(c)
                 elif final in ("done", "nothing_new"):  # 人终止的不算失败，也不清零
                     s.failures, s.error = 0, ""
                 notes += self._routine_notes(s)

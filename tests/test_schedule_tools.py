@@ -296,19 +296,79 @@ def test_agent_names_resolve_where_they_are_looked_up(tmp_path: Path):
 
 
 def test_update_here_falls_back_to_a_new_conversation(tmp_path: Path):
-    """改个人定时写 conversation=here，但现在的会话不是交代的人和执行 Agent 的私聊：和新建一样另开一个，并说明。"""
+    """改个人定时写 conversation=here，但现在的会话不是交代的人和执行 Agent 的私聊：推到主会话的另开一个，并说明；
+    已经有自己的会话的沿用，再说一遍也不多开。"""
     net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
-    v = net.create_schedule(alice, "早报", "x", cron="0 8 * * *", agent_id=w.id)
+    v = net.create_schedule(alice, "早报", "x", cron="0 8 * * *", agent_id=w.id, conversation="main")
     x = net.create_agent("X", "杂事", [], [], actor=alice)
     dm = net.direct_chat(x.id, actor=alice)
     bot.plans = {"放这": [("update_schedule", {"schedule_id": v["id"], "conversation": "here"})],
                  "换给": [("update_schedule", {"schedule_id": v["id"], "agent": "X", "conversation": "here"})]}
-    say(net, dm.id, "结果放这里", alice)
     s = net.store.schedules[v["id"]]
+    assert s.conversation_id == ""
+    say(net, dm.id, "结果放这里", alice)
     assert "结果改放在新开的会话「定时：" in bot.results[-1]
-    assert s.conversation_id and s.conversation_id != dm.id
+    first = s.conversation_id
+    assert first and first != dm.id
+    n = len(net.store.conversations)
+    say(net, dm.id, "结果放这里", alice)
+    assert "仍放在「定时：早报」里" in bot.results[-1]
+    assert s.conversation_id == first and len(net.store.conversations) == n
     say(net, dm.id, "换给 X，结果放这里", alice)
-    assert s.agent_id == x.id and s.conversation_id in ("", dm.id) and "新开的会话" not in bot.results[-1]
+    assert s.agent_id == x.id and s.conversation_id in ("", dm.id) and "放不了" not in bot.results[-1]
+
+
+def test_lost_wakes_tell_the_owner(tmp_path: Path):
+    """停机错过的叫醒不补：删掉，助理对话里记一条“错过了”并发 conversation.updated；项目删了的写会话不在了（不留空的项目名）。
+    项目定时只有建、删的 routine.updated 带 count_changed（前端据此重数项目页的个数），到点的不带。"""
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    home = net.home_of(alice)
+    chat = net._project_chat(g)
+    bot.plans = {"等等": [("wake_me", {"after_minutes": "5", "note": "看看构建结果"})]}
+    say(net, chat.id, "@W 等等再看", bob)
+    wake = next(x for x in net.store.schedules.values() if x.wake)
+    seen = _capture(net)
+    net.run_schedules((wake.at or 0) + 6 * 3600)  # 停了 6 小时：超过补跑的宽限
+    assert wake.id not in net.store.schedules
+    assert any(m.role == "event" and "叫醒「看看构建结果」错过了" in m.text for m in home.messages)
+    assert any(ev == "conversation.updated" and d["conversation"]["id"] == home.id for ev, d in seen)
+
+    say(net, chat.id, "@W 等等再看", bob)
+    wake = next(x for x in net.store.schedules.values() if x.wake)
+    net.delete_project(g.id, actor=alice)
+    net.run_schedules((wake.at or 0) + 1)
+    net.wait_quiet()
+    assert wake.id not in net.store.schedules
+    note = [m.text for m in home.messages if m.role == "event" and "叫醒" in m.text][-1]
+    assert "会话已经不在了" in note and "「」" not in note  # 删项目时群聊归档、脱离项目
+
+
+def test_routine_count_events(tmp_path: Path):
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    seen = _capture(net)
+    v = net.create_routine(alice, "周报", "x", project_id=g.id, cron="0 9 * * 1", agent_id="W")
+    made = [d for ev, d in seen if ev == "routine.updated"]
+    assert made and made[-1].get("count_changed") and made[-1]["project_id"] == g.id
+    seen.clear()
+    net.run_schedules(MONDAY_9)
+    net.wait_quiet()
+    fired = [d for ev, d in seen if ev == "routine.updated"]
+    assert fired and not any(d.get("count_changed") for d in fired)
+    seen.clear()
+    net.delete_routine(v["id"], actor=alice)
+    assert any(ev == "routine.updated" and d.get("count_changed") and d["project_id"] == g.id for ev, d in seen)
+
+
+def _capture(net: Network) -> list[tuple[str, dict]]:
+    """记下之后发出的事件（类型, 数据）。"""
+    seen: list[tuple[str, dict]] = []
+    emit = net.bus.emit
+
+    def spy(ev: str, **data: Any) -> Any:
+        seen.append((ev, data))
+        return emit(ev, **data)
+    net.bus.emit = spy  # type: ignore[method-assign]
+    return seen
 
 
 def test_routines_page_entry_points(tmp_path: Path):

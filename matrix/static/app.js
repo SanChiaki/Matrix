@@ -614,7 +614,7 @@ function onEvent(ev) {
   if (ev.type === "schedule.updated" || ev.type === "routine.updated") {  // 定时变了：助理与定时、“定时任务”页、项目页的计数
     if (ev.type === "schedule.updated") loadSchedules();
     if (S.view === "routines") { S.routineRuns = null; loadRoutines(); } else S.routines = null;
-    if (ev.project_id) refreshRoutineCount(ev.project_id);
+    if (d.count_changed && d.project_id) refreshRoutineCount(d.project_id);  // 只有建、删会改个数
     return;
   }
   if (ev.type === "im.updated") { loadIm(); return; }
@@ -3231,11 +3231,13 @@ function bindProposals(root) {
 }
 
 // 项目页“定时任务（n）”的计数：项目定时建了、删了、改了以后重新数一遍（快照里的数不跟着事件变）
+const routineCountSeq = {};  // 项目 id → 最近一次请求的序号：先发后到的旧结果不盖掉新的
 async function refreshRoutineCount(pid) {
+  const seq = (routineCountSeq[pid] = (routineCountSeq[pid] || 0) + 1);
   try {
     const list = await api(`/api/routines?project_id=${encodeURIComponent(pid)}`);
     const g = proj(pid);
-    if (!g) return;
+    if (!g || seq !== routineCountSeq[pid]) return;
     g.routine_count = (list.routines || list || []).length;
     if (S.conv?.project_id === pid && !$("#members-panel").hidden) renderMembers();
   } catch { /* 看不到这个项目了：不管 */ }
