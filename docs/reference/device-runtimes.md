@@ -117,7 +117,7 @@
 | | 云侧（服务器上的 dsh） | 端侧（用户电脑上的 harness） |
 | --- | --- | --- |
 | 进程 | Matrix 服务的子进程：同一台机器、同一个操作系统用户；所有用户的云侧 Agent 都在这里。外层沙箱可用时每一轮包在一层 bwrap 里（新的 PID / 挂载 / IPC 命名空间，网络与内核共用） | 用户电脑上连接器（`matrix-connect`）起的 dsh / Claude Code / Codex，以用户本人身份运行 |
-| 工作目录 | 在数据目录里：`<data>/conversations/<对话>/…`、`<data>/tasks/<任务>/` | `<工作根目录>/<agent>/<场合>`，在用户电脑上 |
+| 工作目录 | 在数据目录里：`<data>/conversations/<对话>/…`、`<data>/tasks/<任务>/` | `<工作根目录>/<agent>/<场合>`，在用户电脑上；跑 dsh 的 Agent 关联了 dsh 工作区时就是那个工作区的目录，Matrix 的副本在里面的 `.matrix/`（[设计第 4.1 节](../device-runtimes.md#41-关联-dsh-工作区已实现)） |
 | 只读材料（档案文件、附件、订阅、技能、插件挂载） | 每轮从数据目录整份拷进工作目录，运行后丢弃（`_run` 里的 `_mount_*`） | 清单 + 本机缓存，只传缺的（上一节） |
 | 私有目录 | `<data>/agents/<id>/` 每轮整份拷进 `agent-home/`，运行后按文件三方合并写回；越界来源的笔记不挂（不变量 22） | 留在用户电脑 `<根目录>/.homes/<agent>/`，连接器按同样的语义挂载与写回，网络碰不到；还没有来源标签，有别人的项目里不挂 |
 | 沙箱 | 两层：dsh 自己的 bwrap 管写（只能写工作目录、权限覆盖层）；外面一层 bwrap 管读（阶段 0，`MATRIX_CLOUD_ISOLATION`）：外层里只有系统目录、Python 与 Matrix 代码、dsh 与 node（只读），这个执行单元的工作目录（原绝对路径）和它的 dsh 状态目录（读写）。外层不可用且不是 `required` 时只剩内层：**只管写不管读** | 看 harness：dsh 只有它自己的那层；Codex `workspace-write`；Claude Code 没有（权限按 `advisory` 收窄）。读的是用户自己的电脑 |

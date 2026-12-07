@@ -186,6 +186,7 @@ class AgentIn(BaseModel):
     model_preset: str | None = Field(None, max_length=64)  # 预置模型 id（启用模型目录时云侧只能用它）
     device_runtime: str | None = None   # 绑定的设备 id；None = 平台云侧（默认运行时）
     harness: str | None = Field(None, max_length=40)  # 设备上的哪个 harness；None = 设备默认
+    workspace: str | None = Field(None, max_length=128)  # 设备上 dsh 的工作区 id；None = 不关联（Matrix 自己的工作目录）
     timeout_s: int | None = Field(None, ge=1)        # 每轮运行超时（秒）；None = 不限制
     max_delegations: int | None = Field(None, ge=1)  # 每次被 @ / 每个任务最多委托几次；None = 不限制
 
@@ -275,6 +276,7 @@ class AgentPatch(BaseModel):
     model_preset: str | None = Field(None, max_length=64)
     device_runtime: str | None = None   # 显式传 null 表示改回平台云侧
     harness: str | None = Field(None, max_length=40)
+    workspace: str | None = Field(None, max_length=128)  # dsh 工作区 id；显式传 null 表示不再关联
     timeout_s: int | None = Field(None, ge=1)        # 显式传 null 表示改回不限制
     max_delegations: int | None = Field(None, ge=1)
     skills: list[str] | None = Field(None, max_length=50)       # 勾上的“我的技能”
@@ -366,6 +368,7 @@ class EnrollAgentIn(BaseModel):
     authority: list[str] = Field(default_factory=list)
     chat_enabled: bool = True
     harness: str | None = Field(None, max_length=40)  # 设备上的哪个 harness；None = 设备默认
+    workspace: str | None = Field(None, max_length=128)  # 设备上 dsh 的工作区 id（setup --agent-workspace 在本机查好的）
     timeout_s: int | None = Field(None, ge=1)
     max_delegations: int | None = Field(None, ge=1)
 

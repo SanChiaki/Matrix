@@ -23,13 +23,16 @@ import base64
 
 from .. import homedir
 from ..workdir import safe_rel
-from ..device import (APPROVAL_REQUEST, CONNECTOR_CALL, FEATURE_MATERIALS_CACHE, MATERIAL_FETCH, QUESTION_REQUEST, CANCEL, FILE_FETCH, HELLO, HELLO_OK, PROTOCOL, RUN_EVENT, RUN_REQUEST,
+from ..device import (APPROVAL_REQUEST, CONNECTOR_CALL, FEATURE_MATERIALS_CACHE, FEATURE_WORKSPACES, MATERIAL_FETCH, QUESTION_REQUEST, CANCEL, FILE_FETCH, HELLO, HELLO_OK, PROTOCOL, RUN_EVENT, RUN_REQUEST,
                       RUN_RESULT, TOOL_CALL, DeviceError)
 from ..models import AGENT_HOME, ATTACHMENTS, PLUGIN_MOUNT, PROJECT_FILES, RELEASES, SKILLS
 from .bridge import LocalBridge
 from .drivers.base import Driver, RunOutcome, RunSpec
 
 HOMES = ".homes"   # 私有目录在根目录下的位置：<root>/.homes/<agent>/。工作目录引用不能以 . 开头，碰不到这里
+# Agent 关联了 dsh 工作区时（docs/device-runtimes.md 第 4.1 节），dsh 在工作区目录里跑，
+# Matrix 下发的副本、私有目录、覆盖层都放在工作区里的这个隐藏目录下，不和用户自己的文件混在一起
+WORKSPACE_MOUNTS = ".matrix"
 
 
 SHA_RE = re.compile(r"[0-9a-f]{64}")
@@ -53,6 +56,8 @@ class _Run:
         self.home: str | None = None      # run.request 的 home："rw" | "ro" | None（沙箱连接上另有 "net-rw" | "net-ro"）
         self.manifest: list[dict[str, Any]] | None = None  # run.request 的 manifest：材料清单，运行前按它从本机缓存补齐
         self.msg: dict[str, Any] = {}     # run.request 原文（沙箱客户端读它另带的字段）
+        self.error: str | None = None     # 收到时就知道跑不了（如关联的工作区本机没有）：不起驱动，直接回失败
+        self.materials: list[dict[str, Any]] | None = None  # 旧服务端整份下发、要在运行线程里写的材料（工作区运行）
         self.extra: dict[str, Any] = {}   # 随 run.result 另报的字段（沙箱客户端：产物清单、私有目录改动、会话包）
 
     def emit(self, event: dict[str, Any]) -> None:
@@ -112,6 +117,7 @@ class Connector:
         self._ids = itertools.count(1)
         self._lock = threading.Lock()
         self._home_locks: dict[str, threading.Lock] = {}  # 同一 Agent 的并行运行：挂载与写回按 Agent 串行
+        self._workspace_locks: dict[str, threading.Lock] = {}  # 同一个 dsh 工作区里的运行排队：只有一个工作目录
         self.server_hello: dict[str, Any] = {}  # 服务器握手消息（沙箱客户端从里面拿执行单元凭证）
 
     # ---- 生命周期 ----
@@ -141,6 +147,15 @@ class Connector:
                     "approval": c.approval, "sandbox": c.sandbox, "skills": c.skills,
                     "questions": c.questions, "goals": c.goals}
 
+        def workspaces_of(d: Driver) -> list[dict[str, Any]]:
+            """dsh 登记的工作区：id、标题、目录（目录只用于在 Matrix 里给所有者看，运行时连接器按 id 现查）。"""
+            get = getattr(d, "workspaces", None)
+            try:
+                return [{"id": w["id"], "title": w["title"], "path": w["path"], "default": bool(w.get("default"))}
+                        for w in get()] if callable(get) else []
+            except Exception:  # noqa: BLE001
+                return []
+
         def services_of(d: Driver) -> list[str]:
             """这个 AI 工具里用户配置的服务：只报名字（电脑上的连接器），配置与凭证留在本机。"""
             get = getattr(d, "services", None)
@@ -149,9 +164,10 @@ class Connector:
             except Exception:  # noqa: BLE001 —— 读不出来就当没有，不影响上线
                 return []
         return {"type": HELLO_OK, "protocol": PROTOCOL, "runtime": self.driver.name,
-                "features": [FEATURE_MATERIALS_CACHE],
+                "features": [FEATURE_MATERIALS_CACHE, FEATURE_WORKSPACES],
                 "capabilities": caps_of(self.driver),
-                "runtimes": [{"runtime": name, "capabilities": caps_of(d), "connectors": services_of(d)}
+                "runtimes": [{"runtime": name, "capabilities": caps_of(d), "connectors": services_of(d),
+                              **({"workspaces": workspaces_of(d)} if callable(getattr(d, "workspaces", None)) else {})}
                              for name, d in self.drivers.items()]}
 
     def serve_forever(self) -> None:
@@ -215,7 +231,7 @@ class Connector:
         try:
             root = self._root_for_fetch(msg)
             path = self._safe_path(root, str(msg.get("path", "")))
-            for top in (AGENT_HOME, PROJECT_FILES, SKILLS, ".claude"):  # 私有目录不经过网络；下发的副本不能当成产物回传
+            for top in (AGENT_HOME, PROJECT_FILES, SKILLS, ".claude", WORKSPACE_MOUNTS):  # 私有目录不经过网络；下发的副本不能当成产物回传
                 if (root / top).resolve() in (path, *path.parents):
                     raise DeviceError(f"不能发布 {top}/ 里的文件")
             reply["data"] = base64.b64encode(path.read_bytes()).decode()
@@ -257,8 +273,19 @@ class Connector:
         self.bridge.register(run_id, run.call_tool, run.ask_approval, run.ask_question,
                              *self._bridge_extra(run))
         workdir = self.workdir_of(str(msg.get("workdir_ref", "")))
+        harness = str(msg["harness"]) if msg.get("harness") else None
+        workspace = str(msg["workspace"]) if isinstance(msg.get("workspace"), str) and msg["workspace"] else None
+        mounts = None
+        if workspace is not None:
+            where = self._workspace_dir(harness, workspace)
+            if isinstance(where, Path):
+                workdir, mounts = where, where / WORKSPACE_MOUNTS
+            else:
+                run.error = where
         if isinstance(msg.get("manifest"), list):  # 新服务端：只给清单，运行线程里按缓存补齐（要等回执，不能占着接收循环）
             run.manifest = list(msg["manifest"])
+        elif mounts is not None:  # 工作区里的运行要排队：材料等轮到它再写
+            run.materials = list(msg.get("materials") or [])
         else:
             self._write_materials(workdir, list(msg.get("materials") or []))
         spec = RunSpec(
@@ -266,7 +293,7 @@ class Connector:
             prompt=str(msg.get("prompt", "")), workdir=workdir,
             authority=list(msg.get("authority") or []), tool_names=list(msg.get("tool_names") or []),
             session_id=msg.get("session_id"), model=msg.get("model"),
-            harness=str(msg["harness"]) if msg.get("harness") else None,
+            harness=harness, mounts=mounts, workspace=workspace,
             timeout_s=_limit(msg.get("timeout_s")),
             connectors=[str(x) for x in msg["connectors"] if isinstance(x, str)]
             if isinstance(msg.get("connectors"), list) else None,
@@ -276,6 +303,37 @@ class Connector:
         threading.Thread(target=self._execute, args=(run, spec), daemon=True).start()
 
     HOME_MODES = ("rw", "ro")   # 认得的 run.request.home（沙箱客户端另认 net-rw / net-ro）
+
+    def _workspace_dir(self, harness: str | None, workspace: str) -> Path | str:
+        """Agent 关联的 dsh 工作区 → 本机目录（按 id 现读 dsh 的登记，网络不给路径）。跑不了时返回原因。"""
+        driver = self.drivers.get(harness) if harness else self.driver
+        find = getattr(driver, "workspace_path", None)
+        if driver is None or not callable(find):
+            return f"DRIVER {harness or self.driver.name} 没有工作区，只有 dsh 能关联工作区"
+        try:
+            where = find(workspace)
+        except Exception as e:  # noqa: BLE001
+            return f"DRIVER 读不了本机 dsh 的工作区：{e}"
+        if where is None:
+            return (f"DRIVER 本机 dsh 里没有工作区 {workspace}（被删了，或目录不在了）："
+                    "在 dsh 里重新添加，或在 Matrix 里给这个 Agent 另选一个工作区")
+        return Path(where)
+
+    def _workspace_lock(self, spec: RunSpec) -> threading.Lock | None:
+        if spec.mounts is None:
+            return None
+        with self._lock:
+            return self._workspace_locks.setdefault(str(spec.workdir), threading.Lock())
+
+    @staticmethod
+    def _prepare_mounts(spec: RunSpec) -> None:
+        """工作区里的 .matrix/：建好，再放一个忽略一切的 .gitignore，免得进了用户的代码仓库。"""
+        if spec.mounts is None:
+            return
+        spec.mounts.mkdir(parents=True, exist_ok=True)
+        ignore = spec.mounts / ".gitignore"
+        if not ignore.exists():
+            ignore.write_text("# Matrix 下发的只读副本与运行文件，不要提交\n*\n", encoding="utf-8")
 
     def _bridge_extra(self, run: _Run) -> tuple:
         """本机桥上另登记的通道（沙箱客户端：云端连接器）。"""
@@ -411,7 +469,7 @@ class Connector:
 
     def _mount_home(self, run: _Run, spec: RunSpec) -> homedir.HomeMount | None:
         """按 run.request 的 home 挂载私有目录；不挂载时清掉上一次可能残留的副本。"""
-        dest = spec.workdir / AGENT_HOME
+        dest = spec.mount_root / AGENT_HOME
         if run.home is None:
             shutil.rmtree(dest, ignore_errors=True)
             return None
@@ -420,25 +478,38 @@ class Connector:
 
     def _unmount_home(self, run: _Run, spec: RunSpec, before: homedir.HomeMount | None) -> None:
         """rw：三方合并写回；ro：丢弃这次运行里的改动。"""
-        dest = spec.workdir / AGENT_HOME
+        dest = spec.mount_root / AGENT_HOME
         with self._home_lock(spec.agent_id):
             if before is not None and run.home == "rw":
                 homedir.sync_back(self.home_of(spec.agent_id), dest, before, spec.context_id)
             shutil.rmtree(dest, ignore_errors=True)
 
     def _execute(self, run: _Run, spec: RunSpec) -> None:
+        lock = self._workspace_lock(spec)
+        if lock is None:
+            self._execute_one(run, spec)
+            return
+        with lock:  # 同一个工作区只有一个目录：同一时间只跑一轮，后来的排队（不失败）
+            self._execute_one(run, spec)
+
+    def _execute_one(self, run: _Run, spec: RunSpec) -> None:
         before = None
         outcome = RunOutcome(ok=False, error="runtime error: 没有跑起来")
         try:
             driver = self.drivers.get(spec.harness) if spec.harness else self.driver
-            if driver is None:
+            if run.error is not None:
+                outcome = RunOutcome(ok=False, error=run.error)
+            elif driver is None:
                 outcome = RunOutcome(ok=False, error=f"DRIVER 这台设备上没有 {spec.harness}"
                                                      f"（有 {'、'.join(self.drivers)}）")
             else:
                 spec.workdir.mkdir(parents=True, exist_ok=True)
+                self._prepare_mounts(spec)
+                if run.materials is not None:
+                    self._write_materials(spec.mount_root, run.materials)
                 if run.manifest is not None:
                     try:
-                        self._sync_materials(run, spec.workdir, run.manifest)
+                        self._sync_materials(run, spec.mount_root, run.manifest)
                     except Exception as e:  # noqa: BLE001 —— 材料没齐：不跑这一轮（Agent 会以为档案就是空的）
                         raise MaterialsError(str(e)) from e
                 self._prepare(run, spec)

@@ -193,6 +193,10 @@ def cmd_status(args: argparse.Namespace) -> None:
     print(f"设备：{conf.device_name or '未命名'}（{conf.device_id or '?'}）· 账号 {conf.email or '?'}")
     print(f"harness：{'、'.join(found) or '本机没有找到 claude / codex / dsh'}")
     print(f"工作目录：{conf.workroot}")
+    if "dsh" in found:  # Agent 可以关联其中一个（Matrix 网页里选，或 setup --agent-workspace）
+        from .drivers.dsh import dsh_home, read_workspaces
+        items = read_workspaces(dsh_home())
+        print(f"dsh 工作区：{'、'.join(w['title'] for w in items) or '没有'}")
     print(f"后台服务：{'已安装 ' + str(unit) if unit and unit.exists() else '未安装'}")
     if unit and unit.exists() and service.runs_from(_exe()) is False:
         print("  后台服务跑的不是这份安装（升级前的旧版本？）：运行 matrix-connect install 重新装一次")
@@ -220,6 +224,24 @@ def _install_service(config_path: Path) -> None:
         return
     print(f"已装成后台服务（{unit}），登录后自动运行。{service.log_hint()}")
 
+def _pick_workspace(want: str) -> str:
+    """--agent-workspace：按 id、标题或目录在本机 dsh 的工作区里找，返回 id。找不到或不唯一就退出并列出有哪些。"""
+    from .drivers.dsh import dsh_home, read_workspaces
+    items = read_workspaces(dsh_home())
+    want = want.strip()
+    try:
+        as_path = str(Path(want).expanduser().resolve()) if ("/" in want or "\\" in want) else None
+    except OSError:
+        as_path = None
+    hits = [w for w in items if w["id"] == want] or [w for w in items if w["title"] == want] or \
+        [w for w in items if as_path and w["path"] == as_path]
+    if len(hits) == 1:
+        return hits[0]["id"]
+    listing = "\n".join(f"  {w['title']}  {w['path']}  （id {w['id']}）" for w in items) or "  （没有：先在 dsh 里添加一个工作区）"
+    why = "有好几个同名的，写 id" if hits else f"本机 dsh（{dsh_home()}）里没有「{want}」"
+    print(f"--agent-workspace：{why}。本机 dsh 的工作区：\n{listing}", file=sys.stderr)
+    raise SystemExit(2)
+
 def cmd_setup(args: argparse.Namespace) -> None:
     path = Path(args.config).expanduser()
     host = socket.gethostname()
@@ -243,6 +265,15 @@ def cmd_setup(args: argparse.Namespace) -> None:
         agent = {"name": args.agent, "description": args.agent_description or f"{args.agent}（{name}）"}
         if args.agent_harness:
             agent["harness"] = args.agent_harness
+        if args.agent_workspace:
+            agent["workspace"] = _pick_workspace(args.agent_workspace)
+            agent.setdefault("harness", "dsh")
+            if agent["harness"] != "dsh":
+                print("只有 dsh 有工作区：--agent-workspace 要配 --agent-harness dsh（或不写）", file=sys.stderr)
+                raise SystemExit(2)
+    elif args.agent_workspace:
+        print("--agent-workspace 要和 --agent 一起用（给一键创建的 Agent 关联工作区）", file=sys.stderr)
+        raise SystemExit(2)
     made: dict[str, Any] = {}
     try:
         if args.code:  # 一次性配对令牌（业务系统替你签的）：直接换设备令牌，不用在浏览器里批准
@@ -321,6 +352,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--agent", default="", help="一键创建：配对成功时顺带建一个这个名字的 Agent，绑到这台电脑上")
     s.add_argument("--agent-description", default="", help="这个 Agent 的简介（默认“<名字>（<设备名>）”）")
     s.add_argument("--agent-harness", default="", help="这个 Agent 用本机的哪个 harness（默认这台设备的默认 harness）")
+    s.add_argument("--agent-workspace", default="",
+                   help="这个 Agent 关联本机 dsh 的哪个工作区（标题、目录或 id）：dsh 就在那个工作区的目录里跑")
     s.add_argument("--config", **conf_opt)
     s.set_defaults(func=cmd_setup)
 

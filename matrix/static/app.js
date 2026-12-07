@@ -1076,6 +1076,10 @@ function renderAgentEditor(force = false) {
           </select>
           <p class="hint">${S.devices?.length ? "选了你的电脑，它就在那台电脑上用选定的 AI 工具跑，用你本机的登录与文件；它读不到服务器上的数据。" : "还没有设备。先到「设备」页连接一台，才可以让它在你的电脑上跑。"}</p>
         </div>
+        <div class="field" id="af-ws-box" hidden><label for="af-ws">dsh 工作区</label>
+          <select id="af-ws" name="workspace"></select>
+          <p class="hint">关联一个你在 dsh 里添加的工作区，它就在那个工作区的目录里跑，改的就是你在 dsh 里打开它看到的文件；Matrix 发给它的资料放在目录里的 <code>.matrix/</code> 下。同一个工作区里一次只跑一轮，其余排队。不关联时每个对话各用一个 Matrix 的工作目录。</p>
+        </div>
       </fieldset>
       <fieldset class="model"><legend>模型</legend>
         ${catalogOn() ? `<div class="field" id="af-preset-box"><label for="af-preset">预置模型</label>
@@ -1121,6 +1125,23 @@ function renderAgentEditor(force = false) {
   };
   f.device_runtime.addEventListener("change", syncModelFields);
   syncModelFields();
+  // dsh 工作区：只有在设备上跑 dsh 时可选；选项来自设备最近一次报告的工作区
+  const syncWorkspace = () => {
+    const { device_runtime: dev, harness } = placementOf(f.device_runtime.value);
+    const d = (S.devices || []).find((x) => x.id === dev);
+    const h = harness || d?.harnesses?.[0];
+    const box = $("#af-ws-box");
+    if (!d || h !== "dsh") { box.hidden = true; f.workspace.innerHTML = ""; return; }
+    const list = d.workspaces?.dsh || [];
+    const cur = dev === x.device_runtime ? x.workspace : null;
+    const known = list.some((w) => w.id === cur);
+    f.workspace.innerHTML = `<option value="">不关联（Matrix 自己的工作目录）</option>`
+      + list.map((w) => `<option value="${esc(w.id)}" ${w.id === cur ? "selected" : ""} title="${esc(w.path)}">${esc(w.title)} · ${esc(w.path)}</option>`).join("")
+      + (cur && !known ? `<option value="${esc(cur)}" selected>${esc(cur)}（设备上没报告这个工作区）</option>` : "");
+    box.hidden = false;
+  };
+  f.device_runtime.addEventListener("change", syncWorkspace);
+  syncWorkspace();
   // 外部平台的 Agent 在自己的平台上跑：运行位置、模型由平台决定，不在这里改
   if (a?.remote) [...f.querySelectorAll("fieldset.model")].slice(0, 2).forEach((x) => { x.hidden = true; });
   f.addEventListener("submit", async (e) => {
@@ -1134,6 +1155,7 @@ function renderAgentEditor(force = false) {
       max_delegations: f.max_delegations.value ? Number(f.max_delegations.value) : null,
       ...placementOf(f.device_runtime.value),
     };
+    if (!$("#af-ws-box").hidden) body.workspace = f.workspace.value || null;
     if (a && f.querySelector("#af-skills")) body.skills = [...f.querySelectorAll('[name="skill"]:checked')].map((c) => c.value);
     if (a && f.querySelector("#af-conns")) body.connections = [...f.querySelectorAll('[name="conn"]:checked')].map((c) => c.value);
     if (usePreset()) {
@@ -4276,7 +4298,7 @@ function renderPairing(box, panel) {
     <dl style="margin-top:12px"><dt>配对码</dt><dd><code>${esc(p.user_code)}</code></dd>
       <dt>主机名</dt><dd>${esc(p.hostname || "未报告")}</dd>
       <dt>检测到的 AI 工具</dt><dd>${(p.harnesses || []).length ? harnessTags(p) : '<span class="muted">没有（装好后重启 Matrix 客户端即可）</span>'}</dd>
-      ${p.agent ? `<dt>同时建好的 Agent</dt><dd>${esc(p.agent.name)}<span class="muted"> · ${esc(p.agent.description || "")}${p.agent.harness ? ` · ${esc(harnessLabel(p.agent.harness))}` : ""}</span></dd>
+      ${p.agent ? `<dt>同时建好的 Agent</dt><dd>${esc(p.agent.name)}<span class="muted"> · ${esc(p.agent.description || "")}${p.agent.harness ? ` · ${esc(harnessLabel(p.agent.harness))}` : ""}${p.agent.workspace ? ` · dsh 工作区 ${esc(p.agent.workspace)}` : ""}</span></dd>
       <dt>它的权限</dt><dd>${(p.agent.authority || []).length ? tags(p.agent.authority) : '<span class="muted">无（只能对话）</span>'}</dd>` : ""}</dl>
     <form class="editor" id="pair-approve">
       <div class="field"><label for="pa-name">设备名称</label><input id="pa-name" name="name" value="${esc(p.name || "")}" maxlength="80"></div>

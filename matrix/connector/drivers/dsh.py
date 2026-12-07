@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -16,7 +17,7 @@ from pathlib import Path
 
 from ...models import CONNECTOR_SERVER, MCP_SERVER
 from ...runtime import (ApprovalBridge, ConnectorBridge, DshRuntime, QuestionBridge, RunRequest, RuntimeCapabilities, ToolBridge, argv,
-                        no_window)
+                        dsh_session_dirname, no_window)
 from ...gateway import PLACEHOLDER as GATEWAY_PLACEHOLDER
 from ...web_fetch import parse_policy
 from .base import RunOutcome, RunSpec
@@ -67,6 +68,19 @@ class DshDriver:
     def services(self) -> list[str]:
         return [] if self.state_dir is not None else list(self.mcp_plugins())
 
+    # ---- dsh 的工作区（docs/device-runtimes.md 第 4.1 节） ----
+    def workspaces(self) -> list[dict]:
+        """本机 dsh 登记的工作区：[{id, title, path}]，按 dsh 侧栏的顺序。云侧不报。"""
+        return [] if self.state_dir is not None else read_workspaces(dsh_home())
+
+    def workspace_path(self, workspace_id: str) -> Path | None:
+        """工作区 id → 它的目录（现读本机登记，不信网络给的路径）；没有这个工作区或目录不在了返回 None。"""
+        for w in self.workspaces():
+            if w["id"] == workspace_id:
+                p = Path(w["path"])
+                return p if p.is_dir() else None
+        return None
+
     def run(self, spec: RunSpec, ctx, cancel: threading.Event) -> RunOutcome:
         if not self.bridge_url:
             return RunOutcome(ok=False, error="DRIVER bridge not started: cannot relay network tools")
@@ -83,9 +97,13 @@ class DshDriver:
             if spec.connectors is not None else []
         if self.state_dir is not None:
             return self._run_cloud(spec, ctx, cancel, tools, questions)
+        session_id = spec.session_id
+        if session_id and spec.mounts is not None and session_elsewhere(dsh_home(), Path(spec.workdir), session_id):
+            # 换了工作区：dsh 不肯在另一个目录里续接这个会话，从新会话开始（私有目录里的长期记忆不受影响）
+            session_id = None
         req = RunRequest(agent_id=spec.agent_id, context_id=spec.context_id, prompt=spec.prompt,
-                         cwd=Path(spec.workdir), authority=list(spec.authority),
-                         session_id=spec.session_id, tools=tools, on_event=ctx.emit,
+                         cwd=Path(spec.workdir), authority=list(spec.authority), mounts=spec.mounts,
+                         session_id=session_id, tools=tools, on_event=ctx.emit,
                          timeout_s=spec.timeout_s, model=spec.model, approvals=approvals, cancel=cancel,
                          disabled_plugins=disabled, questions=questions)
         # 超时与取消（人终止）都由 DshRuntime 结束进程；返回值里保留 session，下一轮可以续接，不会丢上下文。
@@ -134,6 +152,65 @@ class DshDriver:
         res = self._runtime.run(req)
         return RunOutcome(session_id=res.session_id, final_text=res.final_text, tool_calls=res.tool_calls,
                           usage=res.usage, ok=res.ok, error=res.error)
+
+
+def dsh_home() -> Path:
+    """dsh 的数据目录：`$DSH_HOME`，没有就是 `~/.dsh`（与 dsh 自己的解析一致）。"""
+    env = os.environ.get("DSH_HOME", "").strip()
+    return Path(env).expanduser() if env else Path.home() / ".dsh"
+
+
+WORKSPACE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")  # 也用来校验会话 id（dsh 两者都是 uuid 一类）
+WORKSPACES_MAX = 100
+
+
+def read_workspaces(home: Path) -> list[dict]:
+    """只读 dsh 的工作区登记（`dsh-workspace` 的 `workspace` 存储领域，默认是 `<DSH_HOME>/storages/workspace.json`；
+    也认按记录分文件的 `workspace/` 目录）。不写、不加锁：dsh 的存储没有跨进程锁，写入只由 dsh 宿主做。
+    读不出来就当没有。"""
+    root = home / "storages"
+    state: dict = {}
+    table: dict = {}
+    try:
+        single = root / "workspace.json"
+        if single.is_file():
+            doc = json.loads(single.read_text(encoding="utf-8"))
+            state = doc.get("global") or {}
+            table = (doc.get("tables") or {}).get("workspaces") or {}
+        elif (root / "workspace").is_dir():
+            g = root / "workspace" / "global.json"
+            state = (json.loads(g.read_text(encoding="utf-8")).get("record") or {}) if g.is_file() else {}
+            for f in sorted((root / "workspace" / "workspaces").glob("*.json")):
+                table[f.stem] = json.loads(f.read_text(encoding="utf-8")).get("record")
+    except (OSError, ValueError, AttributeError):
+        return []
+    if not isinstance(state, dict) or not isinstance(table, dict):
+        return []
+    order = [i for i in state.get("workspaceIds") or [] if isinstance(i, str)]
+    order += [i for i in table if i not in order]  # 顺序以登记为准；漏在顺序外的排在后面
+    out: list[dict] = []
+    for wid in order:
+        rec = table.get(wid)
+        if not WORKSPACE_ID.match(wid) or not isinstance(rec, dict) or not isinstance(rec.get("path"), str):
+            continue
+        title = rec.get("title") if isinstance(rec.get("title"), str) else ""
+        out.append({"id": wid, "title": title.strip()[:120] or Path(rec["path"]).name,
+                    "path": rec["path"][:1000], "default": wid == state.get("defaultWorkspaceId")})
+        if len(out) >= WORKSPACES_MAX:
+            break
+    return out
+
+
+def session_elsewhere(home: Path, cwd: Path, session_id: str) -> bool:
+    """这个 dsh 会话记在别的工作目录下（目录名按 dsh 的写法，见 runtime.dsh_session_dirname）。
+    只在找得到、且确实在另一个目录下时返回 True；哪儿都找不到时交给 dsh 自己报错。"""
+    sessions = home / "sessions"
+    if not WORKSPACE_ID.match(session_id) or not sessions.is_dir() or (sessions / dsh_session_dirname(cwd.resolve()) / session_id).is_dir():
+        return False
+    try:
+        return any(x.is_dir() for x in sessions.glob(f"*/{session_id}"))
+    except (OSError, ValueError):
+        return False
 
 
 SYSTEM_BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem")

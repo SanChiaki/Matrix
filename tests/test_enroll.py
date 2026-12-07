@@ -162,7 +162,8 @@ def test_pairing_with_agent_creates_it_on_approval(tmp_path):
                                              "agent": AGENT}).json()
     alice = client(net, "alice@x.io")
     seen = alice.get(f"/api/devices/pair/{p['user_code']}").json()
-    assert seen["agent"] == {"name": "业务助手", "description": AGENT["description"], "harness": "codex", "authority": []}
+    assert seen["agent"] == {"name": "业务助手", "description": AGENT["description"], "harness": "codex", "workspace": None,
+                             "authority": []}
     dev = alice.post(f"/api/devices/pair/{p['user_code']}/approve", json={}).json()
     agent = net.store.agents[dev["agent_id"]]
     assert agent.device_runtime == dev["id"] and agent.harness == "codex"

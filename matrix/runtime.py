@@ -246,6 +246,11 @@ class RunRequest:
     sandbox: dict[str, Any] = field(default_factory=dict)
     # dsh 的事件是否写进工作目录的 dsh-events.jsonl；沙箱里不写（事件经连接回到控制面，存在控制面那边）
     events_file: bool = True
+    # 端侧 dsh：Agent 关联的 dsh 工作区 id（docs/device-runtimes.md 第 4.1 节）；None = 照旧在 <根目录>/<agent>/<对话> 里跑。
+    # 网络只传 id，目录由连接器现读本机 dsh 的登记
+    workspace: str | None = None
+    # 端侧 dsh 在工作区里跑时：Matrix 下发的副本、私有目录、覆盖层、事件放的地方（工作区里的 .matrix/）；None = 就在 cwd
+    mounts: Path | None = None
 
 
 # 运行时错误分类（参照 Raft daemon 的 runtimeErrorDeliveryPolicy）：
@@ -704,8 +709,10 @@ class DshRuntime:
 
     def run(self, req: RunRequest) -> RunResult:
         req.cwd.mkdir(parents=True, exist_ok=True)
-        patch_path = req.cwd / ".dsh-authority.yml"
-        skill_dirs = [str((req.cwd / SKILLS).resolve()), str((req.cwd / AGENT_HOME / SKILLS).resolve())]
+        base = req.mounts or req.cwd  # 工作区里跑时，Matrix 自己的文件都在 .matrix/ 下，不碰用户的项目目录
+        base.mkdir(parents=True, exist_ok=True)
+        patch_path = base / ".dsh-authority.yml"
+        skill_dirs = [str((base / SKILLS).resolve()), str((base / AGENT_HOME / SKILLS).resolve())]
         connectors = req.connectors if "connector.use" in req.authority else None
         approvals = None if self.hosted else req.approvals  # 云侧不插审批应答者：dsh 以 unavailable 拒绝升权（不变量 14）
         patch_path.write_text(build_patch_yaml(req.authority, req.tools, req.model, approvals, skill_dirs=skill_dirs,
@@ -758,7 +765,7 @@ class DshRuntime:
             assert proc.stdin is not None and proc.stdout is not None
             proc.stdin.write(req.prompt)
             proc.stdin.close()
-            with (open(req.cwd / "dsh-events.jsonl", "a", encoding="utf-8") if req.events_file
+            with (open(base / "dsh-events.jsonl", "a", encoding="utf-8") if req.events_file
                   else open(os.devnull, "w", encoding="utf-8")) as log:
                 for line in proc.stdout:
                     line = line.strip()

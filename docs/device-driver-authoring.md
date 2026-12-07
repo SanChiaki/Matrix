@@ -27,6 +27,8 @@ matrix-connect setup https://matrix.corp.example --agent "报销助手" --agent-
   （`报销助手·wang`，再重名加序号），不会因此批准失败。命令最后一行“已建好 Agent「…」”和批准接口返回的 `agent_name` 是实际的名字。
 - 批准页同时写明这个 Agent 的权限。命令行建的 Agent 不带 Matrix 的权限（委托别的成员、用连接器等都没有）；要给，所有者之后在 Matrix 里改。
 - Agent 建不成时批准失败并说明原因，设备不会留下，连接器继续等：处理后再点一次批准即可。
+- 跑 dsh 的 Agent 要在用户已经在 dsh 里添加的某个工作区里干活：加 `--agent-workspace <标题、目录或 id>`（不写 `--agent-harness` 时按 dsh），
+  连接器在本机 dsh 的登记里查好再带上，找不到或同名不唯一时列出有哪些并退出。之后在 Matrix 的 Agent 页也能改（见 [device-runtimes.md](device-runtimes.md) 第 4.1 节）。
 - 只配对、不建 Agent：不写 `--agent`。已经配对过的电脑重跑 `setup` 会配对成一台新设备，升级用 `matrix-connect install`。
 
 给桌面端 Agent 的提示词可以这样写（按你们的地址和名字改）：

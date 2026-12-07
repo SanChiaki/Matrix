@@ -36,6 +36,14 @@ class RunSpec:
     questions: bool = False           # 这一轮能不能提问（ask_user_question 经网络转给人或委托方）；旧服务端不发 = 不能
     # 云侧沙箱客户端才有：run.request 另带的 llm_provider、env（模型密钥）、fetch（抓取白名单）、cloud_connectors。端侧永远为空
     cloud: dict[str, Any] = field(default_factory=dict)
+    # 端侧 dsh 在 Agent 关联的工作区里跑时（docs/device-runtimes.md 第 4.1 节）：workdir 是工作区目录，
+    # Matrix 下发的副本、私有目录、覆盖层放在这里（工作区里的 .matrix/）。None = 都在 workdir 里（照旧）
+    mounts: Path | None = None
+    workspace: str | None = None      # dsh 工作区 id（run.request 原样带来的）
+
+    @property
+    def mount_root(self) -> Path:
+        return self.mounts or self.workdir
 
 
 @dataclass
