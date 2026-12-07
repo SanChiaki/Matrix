@@ -297,7 +297,7 @@ function route() {
     const page = hash.match(/^project-([^/]+)(?:\/(.+))?$/), rel = hash.match(/^release-(.+)$/), bp = hash.match(/^blueprint-(.+)$/);
     const rts = hash.match(/^routines-(.+)$/);  // #routines-<项目>：“定时任务”页按这个项目筛选（项目页的入口）
     if (rts) { S.routineFilter = { filter: "", project: rts[1] }; S.routines = null; }
-    else if (hash === "routines" && S.routineFilter.project) { S.routineFilter = { ...S.routineFilter, project: "" }; S.routines = null; }  // 侧栏入口：看全部
+    else if (hash === "routines" && S.routineFilter?.project) { S.routineFilter = { ...S.routineFilter, project: "" }; S.routines = null; }  // 侧栏入口：看全部
     if (page?.[2]) S.pendingTab = decodeURIComponent(page[2]);
     S.convId = null; S.conv = null;
     S.projectSel = page ? page[1] : null; S.projectEdit = false;
