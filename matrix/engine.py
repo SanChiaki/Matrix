@@ -5969,8 +5969,7 @@ class Network:
                 sid = seat_id(conv.id, a.id)
                 run.conversation_id = conv.id
                 pending = any(it.get("kind") == "schedule" and it.get("schedule_id") == s.id for it in seat.inbox)
-                running = any((r := self.store.routine_runs.get(x)) is not None and r.routine_id == s.id
-                              for x in self._seat_runs.get(sid, ()))
+                running = self._routine_running(sid, s.id, a.id)
                 if seat.blocked:
                     raise NetworkError(f"{a.name} 上一轮出错停着，等你在私聊里让它继续")
                 if pending or running:
@@ -6066,8 +6065,7 @@ class Network:
                     seat = self._seat(conv, aid)
                     sid = seat_id(conv.id, aid)
                     pending = any(it.get("kind") == "schedule" and it.get("schedule_id") == s.id for it in seat.inbox)
-                    running = any((r := self.store.routine_runs.get(x)) is not None and r.routine_id == s.id
-                                  for x in self._seat_runs.get(sid, ()))
+                    running = self._routine_running(sid, s.id, aid)
                     if pending or running:
                         results.append({"agent_id": aid, "status": "skipped", "reason": "上一次还在跑"})
                     elif seat.blocked:
@@ -6098,6 +6096,18 @@ class Network:
         for sid in kicks:
             self._kick("seat", sid)
         return bool(kicks)
+
+    def _routine_running(self, sid: str, routine_id: str, agent_id: str) -> bool:
+        """调用方持有锁。“上一次还在跑”：这个席位正在跑的那一轮里有这个定时，而且这个 Agent 的那一次还没出结果。
+        结果先记下、一轮收尾（_close_seat_runs）在后，中间到点的不算在跑。"""
+        for x in self._seat_runs.get(sid, ()):
+            r = self.store.routine_runs.get(x)
+            if r is None or r.routine_id != routine_id:
+                continue
+            if any(t["agent_id"] == agent_id and t["status"] == "delivered" for t in r.targets) \
+                    if r.targets else r.status == "delivered":
+                return True
+        return False
 
     def _close_seat_runs(self, sid: str) -> None:
         """一轮结束（不管怎么结束的）：这一轮的定时执行记录还停在 delivered 的，记为出错，不再算“上一次还在跑”。"""

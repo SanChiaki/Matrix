@@ -459,3 +459,36 @@ def test_a_stale_delivered_run_does_not_block_later_fires(tmp_path: Path):
         net._seat_runs[sid] = {run.id}
     net._close_seat_runs(sid)
     assert run.status == "error" and sid not in net._seat_runs
+
+
+def test_time_zones_work_without_a_system_tz_database():
+    """Windows 与精简镜像没有系统的时区库：靠 tzdata 包也认得出 IANA 时区名（zoneinfo 先找系统的，找不到用它）。"""
+    import zoneinfo
+    saved = list(zoneinfo.TZPATH)
+    zoneinfo.reset_tzpath([])
+    try:
+        for name in ("Asia/Shanghai", "UTC", "America/New_York"):
+            zoneinfo.ZoneInfo.no_cache(name)
+            rt.zone(name)
+    finally:
+        zoneinfo.reset_tzpath(saved)
+
+
+def test_a_finished_run_awaiting_round_cleanup_is_not_still_running(tmp_path: Path):
+    """结果先记下、一轮收尾在后：中间又到点的不算“上一次还在跑”（慢机器上会碰到）。"""
+    net, h, alice, bob, asst = assistant_net(tmp_path)
+    v = net.create_schedule(alice, "提醒", "看邮件", cron="* * * * *")
+    net.run_schedules(MONDAY_9)
+    net.wait_quiet()
+    sid = f"{v['conversation_id']}/{asst.id}"
+    run = net.store.routine_runs[net.schedule_runs(v["id"], actor=alice)[0]["id"]]
+    assert run.status == "done"
+    with net._lock:
+        net._seat_runs[sid] = {run.id}  # 这一轮还没走到收尾
+    try:
+        net.run_schedules(MONDAY_9 + 60)
+        assert net.schedule_runs(v["id"], actor=alice)[0]["status"] in ("delivered", "done")
+    finally:
+        with net._lock:
+            net._seat_runs.pop(sid, None)
+    net.wait_quiet()
