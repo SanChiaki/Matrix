@@ -276,5 +276,7 @@ def test_dsh_in_a_workspace_keeps_its_files_under_matrix_dir(tmp_path, monkeypat
     assert "--session-id" not in got["argv"]  # 会话记在别的目录下：dsh 不肯续接，从新会话开始
     patch = got["argv"][got["argv"].index("--patch") + 1]
     assert Path(patch).resolve() == (ws / ".matrix" / ".dsh-authority.yml").resolve()
-    assert str((ws / ".matrix" / "skills").resolve()) in Path(patch).read_text(encoding="utf-8")
+    overlay = Path(patch).read_text(encoding="utf-8")
+    skills = str((ws / ".matrix" / "skills").resolve())
+    assert skills in overlay or skills.replace("\\", "\\\\") in overlay  # Windows 上 YAML 里的反斜杠是转义过的
     assert not (ws / ".dsh-authority.yml").exists() and not (ws / "dsh-events.jsonl").exists()
