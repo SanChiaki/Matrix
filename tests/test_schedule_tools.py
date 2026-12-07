@@ -396,6 +396,30 @@ def test_failure_note_without_assistant_opens_the_agent_dm(tmp_path: Path):
     assert any(ev == "conversation.updated" and d["conversation"]["id"] == dm.id for ev, d in seen)
 
 
+def test_wake_is_shown_as_set_by_the_agent_and_only_toggles(tmp_path: Path):
+    """叫醒写“W 自己设的叫醒（在「P」里）”，不写“按你的话”（说话的是 bob，记在 alice 名下）；只能开关、删，
+    不能改、不能现在跑（跑了就用掉了）。"""
+    import pytest
+    from matrix.engine import NetworkError
+    net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
+    chat = net._project_chat(g)
+    bot.plans = {"等等": [("wake_me", {"after_minutes": "30", "note": "看看构建结果"})]}
+    say(net, chat.id, "@W 等等再看", bob)
+    wake = next(x for x in net.store.schedules.values() if x.wake)
+    view = net.routine(wake.id, alice)
+    assert view["by"] == f"W 自己设的叫醒（在「{chat.title}」里）" and "按" not in view["by"]
+    with pytest.raises(NetworkError, match="叫醒不能改"):
+        net.update_routine(wake.id, {"title": "x"}, actor=alice)
+    with pytest.raises(NetworkError, match="叫醒不能改"):
+        net.update_routine(wake.id, {"after_minutes": 5}, actor=alice)
+    with pytest.raises(NetworkError, match="叫醒不能现在跑"):
+        net.run_routine_now(wake.id, actor=alice)
+    net.update_routine(wake.id, {"enabled": False}, actor=alice)
+    assert not wake.enabled and wake.id in net.store.schedules and not net.store.runs_of(wake.id)
+    net.update_routine(wake.id, {"enabled": True}, actor=alice)
+    assert wake.enabled
+
+
 def test_routine_count_events(tmp_path: Path):
     net, bot, g, (alice, bob, carol), (w, b) = shared(tmp_path)
     seen = _capture(net)

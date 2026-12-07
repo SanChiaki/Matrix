@@ -3875,7 +3875,7 @@ function schedulesHtml() {
       <span class="s">${esc(x.when)} · ${esc(x.by)}${x.agent_id !== S.me?.assistant_id ? ` · 唤醒 ${esc(x.agent_name)}` : ""}${where}</span>
       <span class="s">${esc(state)}${last}${x.error ? ` · ${esc(x.error)}` : ""}</span></span>
       <label class="switch"><input type="checkbox" data-sched="${esc(x.id)}" ${x.enabled ? "checked" : ""}> 启用</label>
-      <button type="button" class="ghost icon sm" data-sched-edit="${esc(x.id)}" aria-label="修改定时 ${esc(x.title)}" title="修改">${ICON.edit}</button>
+      ${x.wake ? "" : `<button type="button" class="ghost icon sm" data-sched-edit="${esc(x.id)}" aria-label="修改定时 ${esc(x.title)}" title="修改">${ICON.edit}</button>`}
       <button type="button" class="ghost icon sm rm" data-sched-del="${esc(x.id)}" aria-label="删除定时 ${esc(x.title)}" title="删除">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 8h8"/></svg></button></li>`;
   }).join("") || '<li class="empty">还没有定时</li>';
@@ -4166,10 +4166,10 @@ function renderRoutinesView() {
         <span class="s">执行：${routineWho(x)} · 推送给 ${routineTo(x)}</span></button>
       <span class="s routine-where">结果在 ${routineWhere(x)}</span>
       <span class="routine-ops">
-        ${!x.enabled && ROUTINE_FIX[x.paused_reason] && x.can_manage ? `<button type="button" class="ghost sm" data-redit="${esc(x.id)}">${ROUTINE_FIX[x.paused_reason]}</button>` : ""}
+        ${!x.enabled && !x.wake && ROUTINE_FIX[x.paused_reason] && x.can_manage ? `<button type="button" class="ghost sm" data-redit="${esc(x.id)}">${ROUTINE_FIX[x.paused_reason]}</button>` : ""}
         ${x.can_manage ? `<label class="switch"><input type="checkbox" data-rtoggle="${esc(x.id)}" ${x.enabled ? "checked" : ""}> 启用</label>
-        <button type="button" class="ghost sm" data-rrun="${esc(x.id)}">现在跑一次</button>
-        <button type="button" class="ghost icon sm" data-redit="${esc(x.id)}" aria-label="修改定时 ${esc(x.title)}" title="修改">${ICON.edit}</button>
+        ${x.wake ? "" : `<button type="button" class="ghost sm" data-rrun="${esc(x.id)}">现在跑一次</button>
+        <button type="button" class="ghost icon sm" data-redit="${esc(x.id)}" aria-label="修改定时 ${esc(x.title)}" title="修改">${ICON.edit}</button>`}
         <button type="button" class="ghost icon sm rm" data-rdel="${esc(x.id)}" aria-label="删除定时 ${esc(x.title)}" title="删除">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 8h8"/></svg></button>` : ""}
       </span></li>`).join(""));
@@ -4198,7 +4198,7 @@ async function renderRoutineDetail() {
   const exec = x.scope === "project" && (x.executors || []).length ? `<dt>执行者</dt><dd><ul class="member-list">${x.executors.map((e) => `<li><span class="m-body"><span class="n">${esc(e.name)}</span>
       <span class="s">${esc(e.owner || "")} 的${e.participating ? "" : " · 已拿掉"}</span></span>
       ${(x.my_agents || []).includes(e.id) ? `<button type="button" class="ghost sm" data-rpart="${esc(e.id)}" data-on="${e.participating ? "0" : "1"}">${e.participating ? (x.agent_id ? "暂停它" : "拿掉") : "放回"}</button>` : ""}</li>`).join("")}</ul></dd>` : "";
-  setHtml(box, `<h2>${esc(x.title)} <span class="vis-tag ${x.scope === "project" ? "shared" : ""}">${x.scope === "project" ? esc(x.project_name || "项目") : "个人"}</span></h2>
+  setHtml(box, `<h2>${esc(x.title)} <span class="vis-tag ${x.scope === "project" ? "shared" : ""}">${x.scope === "project" ? esc(x.project_name || "项目") : "个人"}</span>${x.wake ? ' <span class="vis-tag">叫醒</span>' : ""}</h2>
     <p class="muted">${esc(x.by || "")}</p>
     <dl><dt>指令</dt><dd class="pre">${esc(x.instruction)}</dd>
       <dt>时间</dt><dd>${esc(x.when)}${x.end_at ? ` · 到 ${schedTime(x.end_at, viewerTz())} 结束` : ""}${x.next_run_at ? ` · 下次 ${schedTime(x.next_run_at, viewerTz())}` : ""}</dd>
@@ -4208,8 +4208,8 @@ async function renderRoutineDetail() {
       <dt>结果在</dt><dd>${routineWhere(x)}</dd>
       <dt>改动</dt><dd>第 ${x.revision} 版</dd></dl>
     <p class="error" role="alert"></p>
-    ${x.can_manage ? `<div class="actions"><button type="button" data-redit="${esc(x.id)}">修改</button>
-      <button type="button" class="ghost" data-rrun="${esc(x.id)}">现在跑一次</button>
+    ${x.can_manage ? `<div class="actions">${x.wake ? "" : `<button type="button" data-redit="${esc(x.id)}">修改</button>
+      <button type="button" class="ghost" data-rrun="${esc(x.id)}">现在跑一次</button>`}
       <button type="button" class="ghost danger" data-rdel="${esc(x.id)}">删除</button></div>` : ""}
     <h3>最近的执行记录</h3><ul class="member-list routine-runs">${runsHtml}</ul>`);
 }

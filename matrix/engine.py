@@ -4778,7 +4778,9 @@ class Network:
                 "conversation": {"id": conv.id if conv else s.conversation_id, "title": conv.title if conv else "",
                                  "primary": bool(conv and conv.primary), "missing": bool(s.conversation_id) and conv is None},
                 "last_run": last,
-                "by": "注册时默认" if s.created_by == "signup" else "你建的" if s.created_by == "user"
+                # 叫醒是 Agent 给自己设的（不需要有人交代）：不写“按你的话”，所有者不一定是说话的人
+                "by": f"{self._name(s.created_by)} 自己设的叫醒" + (f"（在「{conv.title}」里）" if conv and conv.title else "")
+                if s.wake else "注册时默认" if s.created_by == "signup" else "你建的" if s.created_by == "user"
                 else f"{self._name(s.created_by)} 按你的话建的"}
 
     def schedules(self, actor: str | None = None) -> list[dict[str, Any]]:
@@ -4856,6 +4858,8 @@ class Network:
         changes = {k: v for k, v in changes.items() if v is not None or k == "end_at"}  # end_at: null = 不再有结束时间
         with self._lock:
             s = self._own_schedule(schedule_id, actor)
+            if s.wake and set(changes) - {"enabled"}:  # 叫醒只能开关、删：改了时间或指令就不是 Agent 设的那个了
+                raise NetworkError("叫醒不能改：用不着就删掉，要换时间让 Agent 重新设一个")
             old, convs_before, pending_before = dc_replace(s), set(self.store.conversations), len(self._pending_convs)
             try:
                 self._apply_schedule_changes(s, changes)
@@ -5758,6 +5762,8 @@ class Network:
         """现在跑一次：不改下次到点，记一条 scheduled_for = 现在的执行记录。停用的也能跑一次。"""
         with self._lock:
             s = self._routine(routine_id, actor, manage=True)
+            if s.wake:  # 现在跑就把它用掉了（跑完即删），原定的时间也没了
+                raise NetworkError("叫醒不能现在跑：到点会自己叫醒，用不着就删掉")
         self._fire_schedule(s.id)
         with self._lock:
             runs = self.store.runs_of(s.id)
