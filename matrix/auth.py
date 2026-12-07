@@ -336,7 +336,7 @@ class Pairings:
         """批准页看到的内容：不含 device_code。"""
         return {"user_code": display_user_code(p["user_code"]), "name": p["name"], "hostname": p["hostname"],
                 "harnesses": list(p["harnesses"]), "created_at": p["created_at"], "expires_at": p["expires_at"],
-                "agent": ({k: p["agent"].get(k) for k in ("name", "description", "harness", "authority")}
+                "agent": ({k: p["agent"].get(k) for k in ("name", "description", "harness", "workspace", "authority")}
                           if p.get("agent") else None)}
 
     def approve(self, store: Store, user_code: str, user_id: str, name: str = "",

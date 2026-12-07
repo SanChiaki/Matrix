@@ -149,13 +149,13 @@ def test_cross_owner_delegation_follows_the_conversation(tmp_path: Path):
     assert progress_of(eve) == set()
     msg_events = [net.event_view(e.type, e.data, carol) for e in evs if e.type == "message.added"]
     assert any(m and m["message"]["steps"] for m in msg_events)
-    # 带原始工具参数的运行事件（tool.call、runtime.invoke）仍只给 Agent 的所有者：放开的只有压过的 run.progress
+    # 带原始工具参数的运行细节（tool.call、runtime.invoke）也跟着对话走：群里的人都收得到，群外的人收不到
     raw = [e for e in evs if e.type in ("tool.call", "runtime.invoke") and e.data.get("context_id") == f"{chat.id}/{a.id}"]
-    assert raw and all(net.event_visible(e.type, e.data, alice) for e in raw)
-    assert not any(net.event_visible(e.type, e.data, u) for e in raw for u in (bob, carol))
+    assert raw and all(net.event_visible(e.type, e.data, u) for e in raw for u in (alice, bob, carol))
+    assert not any(net.event_visible(e.type, e.data, eve) for e in raw)
     raw_t = [e for e in evs if e.type in ("tool.call", "runtime.invoke") and e.data.get("context_id") == t.id]
-    assert raw_t and all(net.event_visible(e.type, e.data, bob) for e in raw_t)          # 执行方 B 的所有者
-    assert not any(net.event_visible(e.type, e.data, u) for e in raw_t for u in (alice, carol))
+    assert raw_t and all(net.event_visible(e.type, e.data, u) for e in raw_t for u in (alice, bob, carol))
+    assert not any(net.event_visible(e.type, e.data, eve) for e in raw_t)
 
 
 def test_seat_failure_shown_to_the_conversation_resume_by_the_asker(tmp_path: Path):

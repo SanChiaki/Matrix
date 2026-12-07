@@ -127,7 +127,7 @@ def test_project_skill_beats_my_skill_and_is_read_only(tmp_path: Path):
     assert "weekly-report=我的写法" in dm.messages[-1].text
 
 
-def test_shadowed_skills_are_reported_to_the_owner_only(tmp_path: Path):
+def test_shadowed_skills_follow_the_conversation(tmp_path: Path):
     rt, seen = recorder()
     net = Network(rt, tmp_path, seed=False)
     host, guest = users(net, "host@x.io", "guest@x.io")
@@ -141,7 +141,7 @@ def test_shadowed_skills_are_reported_to_the_owner_only(tmp_path: Path):
     shadow = [e for e in net.bus.since(0) if e.type == "skills.shadowed"]
     assert shadow and shadow[0].data["skills"] == [{"name": "weekly-report", "from": "我的技能", "by": "项目技能"}]
     assert net.event_view("skills.shadowed", shadow[0].data, guest) is not None
-    assert net.event_view("skills.shadowed", shadow[0].data, host) is None  # 主持人看不到别人的技能库
+    assert net.event_view("skills.shadowed", shadow[0].data, host) is not None  # 运行细节跟着对话走：群里的人都收得到
 
 
 def test_personal_skills_go_along_into_joint_projects_but_stay_private(tmp_path: Path):

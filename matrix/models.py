@@ -198,6 +198,9 @@ class AgentNode:
     device_runtime: str | None = None
     # 设备上的哪个 harness（HARNESSES 的键）；None = 设备的默认 harness（旧数据、旧连接器只有一个）
     harness: str | None = None
+    # 端侧 dsh：关联的 dsh 工作区 id（dsh 自己登记的工作区，docs/device-runtimes.md 第 4.1 节）。设了就在那个工作区的目录里跑；
+    # None = 照旧每个对话一个 Matrix 的工作目录。只在绑到设备、harness 是 dsh 时有意义；换设备或 harness 时清掉
+    workspace: str | None = None
     # 外部平台 Agent（docs/remote-agents.md，不变量 28）：{platform: 平台目录 id, agent: 平台上的 Agent id,
     # key_sha: Matrix 给它签的 MCP 密钥的 sha256（密钥只显示一次）, mcp_at: 平台第一次凭密钥连上 Matrix 的时间}。
     # 和 device_runtime 二选一；None = 不是外部平台的。发起会话用的平台 API Key 在保管库 remote-<Agent id>
@@ -609,6 +612,7 @@ class Proposal:
     status: str = "pending"              # pending | approved | rejected
     agent_id: str | None = None
     note: str = ""                       # 人的审核意见
+    reply_to: list[str] = field(default_factory=list)  # 提议出自的那一轮在回答哪些人的消息（Message.reply_to）
     created_at: float = field(default_factory=time.time)
     decided_at: float | None = None
     kind: str = "agent"                  # agent | plugin
@@ -642,6 +646,9 @@ class UserRequest:
     reviewed_by: str | None = None       # 验收的人（网络认定）
     accepted_by_message_id: str | None = None  # 代验收依据；看板操作无消息
     reopened_by_message_id: str | None = None  # 最近一次代退回的依据（reopen_request）；看板退回无消息
+    # 和这张卡有关的用户消息：交代它的那条，加上之后动过它（交付、代验收、代退回）的那几轮在回答的消息。
+    # 只增不减，看板上的操作不加；业务系统盯哪一条用户消息都收得到它的变化。旧数据没有时按 [message_id]
+    reply_to: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -683,6 +690,8 @@ class Device:
     # 最近一次握手报告的 harness（第一个是默认）；设备离线时 UI 仍按它让人选
     harnesses: list[str] = field(default_factory=list)
     hostname: str = ""                   # 设备码配对时连接器报告的主机名，只用于展示
+    # 最近一次握手报告的 dsh 工作区：{harness: [{id, title, path, default}]}；离线时 UI 仍按它让人选
+    workspaces: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     @property
     def revoked(self) -> bool:
@@ -692,7 +701,8 @@ class Device:
         """对外的设备信息：不含令牌与哈希。"""
         return {"id": self.id, "name": self.name, "created_at": self.created_at,
                 "last_seen_at": self.last_seen_at, "revoked": self.revoked,
-                "harnesses": list(self.harnesses), "hostname": self.hostname}
+                "harnesses": list(self.harnesses), "hostname": self.hostname,
+                "workspaces": {h: [dict(w) for w in ws] for h, ws in self.workspaces.items()}}
 
 
 @dataclass
@@ -745,6 +755,7 @@ class Draft:
     home_id: str                         # 起草所在的助理对话对话
     status: str = "pending"              # pending | sent | discarded
     message_id: str | None = None        # 发出后群聊里的那条消息
+    reply_to: list[str] = field(default_factory=list)  # 起草的那一轮在回答哪些人的消息（助理对话里的）
     created_at: float = field(default_factory=time.time)
     decided_at: float | None = None
 

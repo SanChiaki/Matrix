@@ -85,16 +85,18 @@ def test_event_conversation_mapping(tmp_path: Path):
 
 
 def test_until_idle_waits_through_session_title_update(tmp_path: Path):
-    """项目会话第一条消息会自动起标题：那条 conversation.updated 还是 idle，不能据此关流；要等这一轮做完。"""
+    """项目会话第一条消息会自动起标题：标题和 thinking 同一条推过来，不会先推一条过时的 idle（像是已经做完）；
+    要等这一轮做完才关流，idle 只有最后那一条。"""
     net, alice, bob, a, b, g, chat = _net(tmp_path)
     c = client(net, "bob@x.io")
     conv = c.post(f"/api/projects/{g.id}/sessions", json={"agent": a.id}).json()
     sent = c.post(f"/api/conversations/{conv['id']}/messages", json={"text": "@A 研究一下"}).json()
     evs = _events(c, conversation=conv["id"], since=sent["seq"], until="idle")
+    raw = [e.data for e in net.bus.since(sent["seq"]) if e.type == "conversation.updated"
+           and e.data["conversation"]["id"] == conv["id"]]
+    assert raw[0]["conversation"]["title"] != "新会话" and raw[0]["conversation"]["status"] != "idle"
+    assert [d["conversation"]["status"] for d in raw].count("idle") == 1 and raw[-1]["conversation"]["status"] == "idle"
     ups = [e["data"]["conversation"] for e in evs if e["type"] == "conversation.updated"]
-    assert ups[0]["title"]  # 起标题的那条先到（事件本身是 idle；推出去的是推送那一刻的会话视图）
-    assert sum(1 for e in net.bus.since(sent["seq"]) if e.type == "conversation.updated"
-               and e.data["conversation"]["id"] == conv["id"] and e.data["conversation"]["status"] == "idle") >= 2
     replies = [e["data"]["message"]["text"] for e in evs if e["type"] == "message.added"
                and e["data"]["message"]["role"] == "agent"]
     assert replies == ["已委托 B", "A 汇总完成"] and ups[-1]["status"] == "idle"
@@ -239,25 +241,52 @@ def test_reply_target_rules(tmp_path: Path):
     assert t.to_dict(full=True)["reply_to"] == t.reply_to               # 保存的照样有
 
 
+def _spy_delegator_wake(net, chat, a):
+    """在“委托状态变了、委托方还没被唤醒”的空档里（委托方这一轮已经结束）刷一次状态，记下当时的会话状态。"""
+    seen: list[tuple[str, str]] = []
+    original = net._kick
+
+    def kick(kind, cid):
+        if kind == "seat" and cid == f"{chat.id}/{a.id}" and any(t.status.value in ("in_review", "failed")
+                                                                   for t in net.store.tasks.values()):
+            with net._lock:
+                net._running.discard(cid)
+            net._refresh_conv(chat.id)
+            seen.append((next(iter(net.store.tasks.values())).status.value, chat.status))
+        return original(kind, cid)
+
+    net._kick = kick
+    return seen
+
+
 def test_status_not_idle_between_delivery_and_delegator_wake(tmp_path: Path):
-    """交付先把委托标成已交付、放锁之后才通知委托方并唤醒它。委托方这一轮恰好在这中间结束时，会话不能算成 idle，
-    否则 until=idle 会在汇总回答之前关流（CI 上 macOS 偶发过）。这里在那个空档里刷一次状态。"""
+    """交付、失败都先改委托状态、后唤醒委托方。委托方这一轮恰好在这中间结束时，会话不能算成 idle（回报和状态
+    在同一把锁里进了收件箱），否则 until=idle 会在汇总回答之前关流，业务系统也会以为已经做完。"""
     net, alice, bob, a, b, g, chat = _net(tmp_path)
-    seen = []
-    original = net._notify_delegator
-
-    def notify(task, kind):
-        with net._lock:
-            net._running.discard(f"{chat.id}/{a.id}")  # 委托方这一轮已经结束、还没被唤醒
-        net._refresh_conv(chat.id)
-        seen.append((task.status.value, chat.status))
-        return original(task, kind)
-
-    net._notify_delegator = notify
+    seen = _spy_delegator_wake(net, chat, a)
+    seq1 = net.bus.last_seq
     net.send_message(chat.id, "@A 研究一下", background=False, actor=alice)
     assert ("in_review", "waiting") in seen and all(st != "idle" for _, st in seen)
     assert [m.text for m in chat.messages if m.role == "agent"][-2:] == ["已委托 B", "A 汇总完成"]
     assert chat.status == "idle"
+
+    def failing(call):
+        if call.context_id.startswith("task-"):
+            call.fail("RUNTIME_ERROR: boom")
+        return _cross_handler(call)
+    net2 = Network(ScriptedRuntime(failing), tmp_path / "n2", seed=False)
+    alice2, bob2 = users(net2, "alice@x.io", "bob@x.io")
+    a2 = net2.create_agent("A", "a", [], ["delegate", "web.research"], actor=alice2)
+    b2 = net2.create_agent("B", "b", [], ["web.research"], actor=bob2)
+    g2, chat2 = joint(net2, alice2, "bob@x.io", bob2, [a2.id])
+    seen2 = _spy_delegator_wake(net2, chat2, a2)
+    seq2 = net2.bus.last_seq
+    net2.send_message(chat2.id, "@A 研究一下", background=False, actor=alice2)
+    assert ("failed", "waiting") in seen2 and all(st != "idle" for _, st in seen2)
+    for net_, chat_, seq in ((net, chat, seq1), (net2, chat2, seq2)):  # 从发消息到做完只推一条 idle：最后那条
+        sts = [e.data["conversation"]["status"] for e in net_.bus.since(seq)
+               if e.type == "conversation.updated" and e.data["conversation"]["id"] == chat_.id]
+        assert sts.count("idle") == 1 and sts[-1] == "idle", sts
 
 
 def test_pending_inbox_counts_as_waiting(tmp_path: Path):

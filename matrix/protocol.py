@@ -71,6 +71,18 @@ _DEVICE_BOUNDARY = [
     "申请会交给你的所有者审批。被拒绝就停下来说明，不要绕过。"]
 
 
+def workspace_note() -> str:
+    """Agent 关联了 dsh 工作区（docs/device-runtimes.md 第 4.1 节）时，加在这一轮提示词末尾。"""
+    return "\n".join([
+        "", "", "## 工作目录：你关联的 dsh 工作区",
+        "- 这一轮在所有者给你关联的 dsh 工作区里运行：当前工作目录就是那个工作区的目录，里面是所有者自己的文件，"
+        "你的改动直接落在这里，他在 dsh 里打开这个工作区看到的就是同一份。",
+        f"- 网络下发的只读副本和你的私有目录不在工作目录顶层，而在 `./.matrix/` 下：上面写的 `./{PROJECT_FILES}/`、"
+        f"`./{ATTACHMENTS}/`、`./{SKILLS}/`、`./{RELEASES}/`、`./{HOME}/` 等，实际路径都要加上 `.matrix/`"
+        f"（如 `./.matrix/{PROJECT_FILES}/方案.md`）。调网络工具时照上面的写法写路径就行。",
+        "- `./.matrix/` 是 Matrix 自己的目录：不要把产物放进去，也不要发布它里面的文件。"])
+
+
 def format_note(rel: str, where: str, mixed: bool, text: str, truncated: bool) -> str:
     """open_note 交出的一篇笔记。where：写下它的场合（给模型看的名字）。"""
     head = f"## 笔记 `{rel}`（写于{where}）"

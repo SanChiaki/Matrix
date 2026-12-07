@@ -113,7 +113,7 @@ Raft、Kylon 的答案是“别让这种情况发生”，信任边界划在 Age
 | 部分 | 在哪里 |
 | --- | --- |
 | 字段 | `AgentNode.maintainers / public_status / public_authority / public_connectors / public_note / public_reviewed_*`；`Task.caller_id`；`Seat.callers`；`ExecContext.service / principal / callers` |
-| 归属 | `Network.can_use_agent`（维护它：所有者或维护人）、`can_call_agent`（能私聊、拉进项目：维护人或公共）、`can_watch`（带原始参数的运行细节：服务面是调用方）；终止、续接看 `may_steer_seat`（@ 它的人） |
+| 归属 | `Network.can_use_agent`（维护它：所有者或维护人）、`can_call_agent`（能私聊、拉进项目：维护人或公共）、`can_watch`（所有者；服务面是调用方：读过别处资料那一轮的运行细节、还没交付的回复正文仍给它，`sees_reply_text`）；终止、续接看 `may_steer_seat`（@ 它的人） |
 | 申请与批准 | `set_maintainers`（只有所有者）、`request_public`（只在平台云侧、不是谁的助理；连接器必须在部署方目录里）、`review_public`（管理员；批准时冻结权限）、`withdraw_public` / 撤销 → `_end_public`（别人的私聊归档、没有维护人在的项目里移出） |
 | 服务面 | `_serving` + `_serve_seat`（私聊是对话主人；群聊是这一轮 @ 它的人，没有新的 @ 沿用上一个）；`_task_ctx`（委托为之而做的人）；有效权限 ∩ `public_authority` |
 | 隔离 | 私有目录只读、不写回（`_run`）；`_present` 里公共 Agent 的维护面（ME）对所有人在场，维护面以外的笔记 `open_note` 不给；`_ledger_for` 返回空；`request_approval` 直接拒绝；提问只问调用方；`_caller_connections` 只用调用方自己的目录连接器、几个人同时 @ 时不给；失败说明跟着对话走，过程按 `sees_process` |
