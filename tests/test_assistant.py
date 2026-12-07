@@ -245,7 +245,9 @@ def test_schedules_wake_the_home_without_a_requester(tmp_path: Path):
     net.wait_quiet()
     assert len(home.messages) == count
     # 一次性的（先停掉每天 8 点的：现在 + 10 分钟可能正好落在 8 点那一分钟，两个一起到点）
-    net.set_schedule_enabled(s.id, False, actor=alice)
+    # 早报也停掉：用的是真实时钟，碰上工作日 9 点后的两小时内，早报会按“错过补跑”一起到点
+    for x in list(net.store.schedules.values()):
+        net.set_schedule_enabled(x.id, False, actor=alice)
     say(net, home.id, "10 分钟后提醒", alice)
     once = next(x for x in net.store.schedules.values() if x.title == "一次")
     assert net.run_schedules(once.at - 60) == 0 and net.run_schedules(once.at + 1) == 1
@@ -258,7 +260,7 @@ def test_schedules_wake_the_home_without_a_requester(tmp_path: Path):
 
 
 def test_schedule_limits_failures_and_ownership(tmp_path: Path):
-    """不变量 21、13：定时只属于主人（别人 404，事件只推给主人）；每天封顶、每人封顶、cron 最小间隔；
+    """不变量 21、13：定时只属于主人（别人 404，事件只推给主人）；每人封顶；最低间隔 1 分钟、不限每天次数；
     席位停着连续 3 次停用并在助理对话说明；删 Agent 定时一起删。"""
     h = Home()
     net = network(tmp_path, h)
@@ -268,21 +270,23 @@ def test_schedule_limits_failures_and_ownership(tmp_path: Path):
     brief = next(iter(net.store.schedules.values()))
     with net._lock:
         every = net._new_schedule(alice, asst.id, "频繁", "看看", "*/10 * * * *", None, asst.id)
-        with pytest.raises(NetworkError, match="最小间隔"):
-            net._new_schedule(alice, asst.id, "太频繁", "看看", "* * * * *", None, asst.id)
+        net._new_schedule(alice, asst.id, "每分钟", "看看", "* * * * *", None, asst.id).enabled = False
+        net._new_schedule(alice, asst.id, "一分钟后", "看看", "", 1, asst.id).enabled = False
         with pytest.raises(NetworkError, match="after_minutes"):
-            net._new_schedule(alice, asst.id, "太快", "看看", "", 1, asst.id)
-    net.limits.schedule_daily = 2
-    fired = [net.run_schedules(MONDAY_8 + i * 600) for i in range(4)]
-    net.wait_quiet()
-    assert fired == [1, 1, 0, 0] and every.fires_today == 2
+            net._new_schedule(alice, asst.id, "太快", "看看", "", 0, asst.id)
+    fired = []
+    for i in range(4):  # 不再有每天的次数上限
+        fired.append(net.run_schedules(MONDAY_8 + i * 600))
+        net.wait_quiet()
+    assert fired == [1, 1, 1, 1]
+    runs = net.schedule_runs(every.id, actor=alice)
+    assert [r["status"] for r in runs] == ["done"] * 4 and runs[0]["scheduled_for"] == MONDAY_8 + 1800
     # 席位停着：不投、计失败，连续 3 次停用
-    net.limits.schedule_daily = 24
     home.seats[asst.id].blocked = "运行失败"
     for i in range(3):
         net.run_schedules(MONDAY_8 + 86400 + i * 600)
-    assert not every.enabled and every.failures == 3
-    assert any("连续 3 次没能送达" in m.text for m in home.messages)
+    assert not every.enabled and every.failures == 3 and every.paused_reason == "failures"
+    assert any("连续 3 次没成功" in m.text for m in home.messages)
     # 只属于主人
     c = TestClient(create_app(net))
     c.post("/api/auth/login", json={"email": "bob@x.io", "password": "password-123"})

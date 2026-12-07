@@ -21,7 +21,7 @@ const proj = (id) => S.snap?.projects.find((g) => g.id === id);
 const aname = (id) => agent(id)?.name || S.conv?.agent_names?.[id] || id || "（未知）";
 // 项目的对话（群聊、自己的项目会话）开在项目页的“对话”标签里；私聊、助理和归档的对话在对话视图
 const convOf = (id) => !id ? null : S.snap?.conversations.find((x) => x.id === id) || (S.conv && S.conv.id === id && !S.conv.loading ? S.conv : null);
-const inProject = (c) => !!c && (c.kind === "project" || c.kind === "session") && !!c.project_id && !c.archived && !!proj(c.project_id);
+const inProject = (c) => !!c && (c.kind === "project" || c.kind === "session" || c.kind === "routine") && !!c.project_id && !c.archived && !!proj(c.project_id);
 // 对话现在看得见吗：对话视图，或者项目页的“对话”标签
 const chatShown = () => S.view === "chats"
   || (S.view === "projects" && !!S.convId && S.assets?.pid === S.projectSel && S.assets?.tab === "chat");
@@ -120,6 +120,10 @@ async function submitAuth(e) {
 // 登录后：拿到身份（第一次会带上网络给的助理）
 async function enter() {
   S.me = await api("/api/me");
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (!S.me.tz && tz) {  // 第一次：报上浏览器的时区，定时（包括注册时的早报）按它算
+    api("/api/me/tz", { method: "PUT", body: { tz } }).then(() => { S.me.tz = tz; S.schedules = null; }).catch(() => {});
+  }
   $("#me-email").textContent = S.me.email;
   $("#me-initial").textContent = (S.me.email[0] || "?").toUpperCase();
   $("#me-btn").title = S.me.email;
@@ -199,6 +203,7 @@ async function start() {
   document.querySelectorAll(".tab[data-view]").forEach((b) => b.addEventListener("click", () => { location.hash = b.dataset.view; }));
   setupMore();
   setupAccount();
+  bindRoutines();
   $("#agent-new").addEventListener("click", () => { S.agentSel = null; S.agentNew = "agent"; renderAgentEditor(true); renderAgents(); });
   // 外部平台的 Agent（docs/remote-agents.md）：部署方登记了平台才出现入口
   api("/api/agent-platforms").then((ps) => { S.platforms = ps; $("#agent-remote").hidden = !ps.length; }).catch(() => { S.platforms = []; });
@@ -248,7 +253,7 @@ async function loadModels() {
 
 function route() {
   const hash = location.hash.slice(1);
-  const PLAIN = ["network", "projects", "blueprints", "releases", "board", "agents", "skills", "connectors", "devices"];
+  const PLAIN = ["network", "projects", "blueprints", "releases", "board", "routines", "agents", "skills", "connectors", "devices"];
   // 参照 Raft：#g-<项目> 打开项目的群聊，#dm-<Agent> 打开和它的私聊（第一次打开时创建）
   // #pair=<配对码>：连接器 setup 打开的批准页（docs/device-runtimes.md 第 2.5 节）
   const pair = hash.match(/^pair=([A-Za-z0-9-]{4,16})$/);
@@ -290,6 +295,9 @@ function route() {
     // #project-<项目> 打开项目页（可收藏、刷新、前进后退）；#projects 是项目列表
     // #project-<项目>/<标签> 打开项目页的某个标签（刷新还在原处）；不带标签就是“对话”
     const page = hash.match(/^project-([^/]+)(?:\/(.+))?$/), rel = hash.match(/^release-(.+)$/), bp = hash.match(/^blueprint-(.+)$/);
+    const rts = hash.match(/^routines-(.+)$/);  // #routines-<项目>：“定时任务”页按这个项目筛选（项目页的入口）
+    if (rts) { S.routineFilter = { filter: "", project: rts[1] }; S.routines = null; }
+    else if (hash === "routines" && S.routineFilter?.project) { S.routineFilter = { ...S.routineFilter, project: "" }; S.routines = null; }  // 侧栏入口：看全部
     if (page?.[2]) S.pendingTab = decodeURIComponent(page[2]);
     S.convId = null; S.conv = null;
     S.projectSel = page ? page[1] : null; S.projectEdit = false;
@@ -297,7 +305,7 @@ function route() {
     S.releaseSel = rel ? rel[1] : null;
     S.blueprintSel = bp ? bp[1] : null;
     if (!rel) S.releaseFrame = null;
-    show(page ? "projects" : rel ? "releases" : bp ? "blueprints" : hash === "releases" ? "projects"
+    show(rts ? "routines" : page ? "projects" : rel ? "releases" : bp ? "blueprints" : hash === "releases" ? "projects"
       : PLAIN.includes(hash) ? hash : "network");
   }
 }
@@ -313,7 +321,8 @@ function show(view) {
   document.querySelectorAll(".view").forEach((v) => { v.hidden = v.id !== `view-${view}`; });
   if (view !== "chats" && !(view === "projects" && S.convId)) history.replaceState(null, "", view === "projects" && proj(S.projectSel) ? `#project-${S.projectSel}`
     : view === "releases" && S.releaseSel ? `#release-${S.releaseSel}`
-    : view === "blueprints" && S.blueprintSel ? `#blueprint-${S.blueprintSel}` : `#${view}`);
+    : view === "blueprints" && S.blueprintSel ? `#blueprint-${S.blueprintSel}`
+    : view === "routines" && S.routineFilter?.project ? `#routines-${S.routineFilter.project}` : `#${view}`);
   if (view === "agents") loadModels();
   if (["agents", "skills", "connectors", "projects", "chats", "devices"].includes(view)) loadMine();
   render();
@@ -339,7 +348,7 @@ function render() {
   $("#todo-count").textContent = todo;
   $("#todo-count").setAttribute("aria-label", `${todo} 件待处理`);
   ({ network: renderGraph, projects: renderProjectsView, board: loadBoard, agents: renderAgentsView,
-     chats: renderChats, devices: renderDevicesView, skills: renderSkillsView, connectors: renderConnectorsView,
+     chats: renderChats, devices: renderDevicesView, skills: renderSkillsView, connectors: renderConnectorsView, routines: renderRoutinesView,
      releases: renderReleasesView, blueprints: renderBlueprintsView })[S.view]();
 }
 
@@ -602,7 +611,12 @@ function onEvent(ev) {
     return;
   }
   if (ev.type === "models.updated") { loadModels(); return; }  // 管理后台改了模型目录
-  if (ev.type === "schedule.updated") { loadSchedules(); return; }
+  if (ev.type === "schedule.updated" || ev.type === "routine.updated") {  // 定时变了：助理与定时、“定时任务”页、项目页的计数
+    if (ev.type === "schedule.updated") loadSchedules();
+    if (S.view === "routines") { S.routineRuns = null; loadRoutines(); } else S.routines = null;
+    if (d.count_changed && d.project_id) refreshRoutineCount(d.project_id);  // 只有建、删会改个数
+    return;
+  }
   if (ev.type === "im.updated") { loadIm(); return; }
   if (ev.type === "draft.updated" && S.view === "board") loadBoard();
   if (ev.type === "question.updated" && S.view === "board") loadBoard();  // 有问题等我回答 / 问题答了：待我处理刷新
@@ -1313,6 +1327,7 @@ const ICON = {
   lock: svgIcon('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
   move: svgIcon('<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>'),
   plug: svgIcon('<path d="M9 2.5v4M15 2.5v4"/><path d="M6 6.5h12v4a6 6 0 0 1-12 0z"/><path d="M12 16.5v5"/>'),
+  edit: svgIcon('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>'),
 };
 const fileIcon = (ext) => `<span class="file-ico ${FILE_KIND[ext] || "other"}">${ICON.file}</span>`;
 const pathUrl = (p) => String(p).split("/").map(encodeURIComponent).join("/");  // 资料可以在目录里：每一段分别编码
@@ -1401,7 +1416,8 @@ function hostChat(where) {
   th.scrollTop = top;  // 挪动节点会丢滚动位置
 }
 function parkChat(close = false) {
-  if (close) $(".chat-side").classList.remove("open");
+  // 只在从项目页挪回来时收起；对话视图里每次重画（比如新建定时后刷新）不该把开着的面板关掉
+  if (close && $(".thread-col").parentElement !== $("#view-chats")) $(".chat-side").classList.remove("open");
   hostChat($("#view-chats"));
 }
 function projectConvId(g) {
@@ -2876,7 +2892,8 @@ function renderConvList() {
   const pending = new Set((S.snap.proposals || []).filter((p) => p.status === "pending").map((p) => p.conversation_id));
   const dot = (c) => !c ? "" : c.status === "thinking" ? '<span class="dot-live" title="运行中"></span>'
     : c.status === "waiting" ? '<span class="dot-live waiting" title="等委托回报"></span>'
-    : c.blocked ? `<span class="dot-live blocked" title="${(c.resumable || []).length ? "上一轮中断，你可以继续" : "有成员上一轮中断"}"></span>` : "";
+    : c.blocked ? `<span class="dot-live blocked" title="${(c.resumable || []).length ? "上一轮中断，你可以继续" : "有成员上一轮中断"}"></span>`
+    : unread(c) && !opened(c) ? '<span class="dot-live unread" title="定时任务有新结果"></span>' : "";
   // 每个对话只占一行：名字 + 状态点 / 待审核（不再显示最后一条消息，省出垂直空间）
   // extra：名字后面的附加信息（折叠后的会话数）；after：<a> 之后、同一行里的按钮（折叠开关）
   const item = (href, sel, icon, name, c, cls = "", extra = "", after = "") => `<li class="${sel ? "selected" : ""} ${cls}"><a href="#${esc(href)}" title="${esc(name)}"${sel ? ' aria-current="page"' : ""}>
@@ -2893,7 +2910,8 @@ function renderConvList() {
   $("#project-chat-list").innerHTML = S.snap.projects.map((g) => {
     const c = live.find((x) => x.kind === "project" && x.project_id === g.id);
     // 自己在这个项目里的会话挂在项目下面（只有自己看得到）；发第一条消息之前不列出，打开着时项目这一行保持选中
-    const sess = live.filter((x) => x.kind === "session" && x.project_id === g.id);
+    // 定时会话（推送给我的项目定时）也挂在项目下面，带 ⏰
+    const sess = live.filter((x) => (x.kind === "session" || x.kind === "routine") && x.project_id === g.id);
     const mine = sess.filter((x) => x.message_count).sort((a, b) => b.updated_at - a.updated_at);
     const blank = sess.some((x) => !x.message_count && opened(x));
     // 侧栏里项目和项目会话不带头像（省出宽度）；私聊仍带 Agent 头像，认人
@@ -2904,7 +2922,7 @@ function renderConvList() {
     const sel = opened(c) || blank || (folded && mine.some(opened));
     return item(c ? c.id : `p-${g.id}`, sel, "", g.name, c, mine.length ? "foldable" + (folded ? " folded" : "") : "",
       folded ? `<span class="fold-count" aria-label="${mine.length} 个会话">${mine.length}</span>` : "", fold)
-      + (folded ? "" : mine.map((x) => item(x.id, opened(x), "", x.title, x, "nested")).join(""));
+      + (folded ? "" : mine.map((x) => item(x.id, opened(x), "", (x.kind === "routine" ? "⏰ " : "") + x.title, x, "nested")).join(""));
   }).join("") || '<li class="empty">还没有项目</li>';
 
   // 只列出聊过的私聊（以及当前打开的那个）；要和新的 Agent 私聊，在 Agent 卡片上点“对话”。
@@ -2938,6 +2956,15 @@ function renderConvList() {
 const homeConv = () => S.snap?.conversations.find((c) => c.kind === "dm" && c.primary && !c.archived && c.agent_id === S.me?.assistant_id);
 
 // 侧栏里的弹出菜单（“更多”、账号）：点按钮开关，点外面、按 Esc、焦点离开就关，上下键在项之间移动
+// 定时任务的结果未读：推送会话最近一次有结果（result_at）晚于我在这台设备上最后一次打开它（记在本机）
+S.seenAt = (() => { try { return JSON.parse(localStorage.getItem("conv-seen") || "{}"); } catch { return {}; } })();
+const unread = (c) => !!c?.result_at && c.result_at > (S.seenAt[c.id] || 0);
+function markSeen(c) {
+  if (!unread(c)) return;
+  S.seenAt[c.id] = c.result_at;
+  try { localStorage.setItem("conv-seen", JSON.stringify(S.seenAt)); } catch {}
+}
+
 // 左侧栏宽度可拖动：拖右边缘的竖条，或聚焦后用左右键；双击恢复默认。宽度记在本机（localStorage）
 // 侧栏里折叠起来的项目（项目 id），记在本机
 S.folded = new Set((() => { try { return JSON.parse(localStorage.getItem("rail-folded") || "[]"); } catch { return []; } })());
@@ -3225,6 +3252,19 @@ function bindProposals(root) {
   });
 }
 
+// 项目页“定时任务（n）”的计数：项目定时建了、删了、改了以后重新数一遍（快照里的数不跟着事件变）
+const routineCountSeq = {};  // 项目 id → 最近一次请求的序号：先发后到的旧结果不盖掉新的
+async function refreshRoutineCount(pid) {
+  const seq = (routineCountSeq[pid] = (routineCountSeq[pid] || 0) + 1);
+  try {
+    const list = await api(`/api/routines?project_id=${encodeURIComponent(pid)}`);
+    const g = proj(pid);
+    if (!g || seq !== routineCountSeq[pid]) return;
+    g.routine_count = (list.routines || list || []).length;
+    if (S.conv?.project_id === pid && !$("#members-panel").hidden) renderMembers();
+  } catch { /* 看不到这个项目了：不管 */ }
+}
+
 // ---------- 侧栏：成员 / 委托详情 ----------
 function sideTab(which, open = true) {
   S.sideTab = which;
@@ -3275,8 +3315,11 @@ function renderMembers() {
   if (c.kind === "dm" && c.is_home) {
     const a = agent(c.agent_id);
     if (!setHtml(box, `${a ? `<ul class="member-list">${row(a, "", "你的助理")}</ul>` : ""}
-      <h3>定时</h3><ul class="member-list sched-list">${schedulesHtml()}</ul><p class="error sched-error" role="alert"></p>
-      <p class="hint">定时只唤醒你自己的助理，到点后它在这里回复你；没有新情况就不打扰。在这里说一句就能建，比如“每个工作日早上 8 点给我早报”。</p>
+      <div class="sched-head"><h3>定时</h3><button type="button" class="ghost sm" data-sched-new>新建定时</button></div>
+      <ul class="member-list sched-list">${schedulesHtml()}</ul><p class="error sched-error" role="alert"></p>
+      <p><a href="#routines">查看全部定时任务 →</a></p>
+      <p class="hint">定时只唤醒你自己的 Agent，到点后它在推送会话里回复你（新建的默认给它新开一个会话）；没有新情况就不打扰。
+        也可以在这里说一句让助理建，比如“每个工作日早上 8 点给我早报”。</p>
       <h3 class="im-head">在 IM 里找助理</h3><div class="im-box">${imHtml()}</div><p class="error im-error" role="alert"></p>
       <p class="hint">绑定后在 IM 里和机器人单聊，就是在和助理说话；回复回到 IM。只有你绑定的那个身份说的话会交给助理，别人发给机器人的、群里的都不会。
         网页里说的话不会推到 IM。</p>
@@ -3299,6 +3342,13 @@ function renderMembers() {
   }
   const g = proj(c.project_id);
   if (!g) { setHtml(box, placeholder(c.kind === "session" ? "你已不在这个项目里，会话只读。" : "项目已删除。")); return; }
+  if (c.kind === "routine") {
+    const a = agent(c.agent_id);
+    setHtml(box, `${a ? `<h3>没 @ 时回答</h3><ul class="member-list">${row(a)}</ul>` : '<p class="hint">执行者是一个角色：没有默认回答的成员，@ 具体的成员。</p>'}
+      <p class="hint">定时会话：这个定时每次到点在这里跑一轮，只有它的推送人看得到；推送人变了，能看的人跟着变。
+        在这里接着说、@ 项目里的成员，和项目会话一样；被 @ 的别人的 Agent 只拿得到 @ 它的消息。</p>${workdirsHtml(c)}`);
+    return;
+  }
   if (c.kind === "session") {
     const a = agent(c.agent_id);
     const chat = S.snap.conversations.find((x) => x.kind === "project" && x.project_id === g.id && !x.archived);
@@ -3332,6 +3382,7 @@ function renderMembers() {
     ${joint ? `<p class="hint">共享项目：主持人 ${esc(g.host_email || "")}。每个 Agent 只代表它的所有者，委托只给两端的所有者看，运行过程只给 Agent 的所有者看。</p>
       ${host ? "" : '<p><button type="button" class="ghost sm" id="leave-project">退出项目</button></p>'}` : ""}
     <p class="hint">移出项目不会打断它手上已经接下的任务，只是之后不能再被 @、被委托。</p>
+    <p><a href="#routines-${esc(g.id)}">定时任务（${g.routine_count || 0}）</a></p>
     ${workdirsHtml(c)}`)) return;
   bindWorkdirs(box, c);
   const err = (e) => { $(".error", box).textContent = e.message; };
@@ -3367,8 +3418,12 @@ function renderThread() {
     $("#msg-form").hidden = true; renderTask(); return;
   }
   $("#msg-form").hidden = !!c.archived;
+  markSeen(c);  // 打开着、看到了：结果不再标未读
   const g = proj(c.project_id), dm = c.kind === "dm", sess = c.kind === "session", peer = agent(c.agent_id);
-  const head = sess
+  const head = c.kind === "routine"
+    ? `<span class="avatar session" aria-hidden="true">⏰</span><div class="info"><h2 class="panel-title" style="margin:0">${esc(c.title)} ${pill(c.status)}</h2>
+        <div class="muted">${c.archived ? "定时已删除，只读" : `定时会话 · ${esc(g?.name || "")} · 只有这个定时的推送人看得到 · ${peer ? `没 @ 时由 ${esc(peer.name)} 回答` : "@ 谁谁接"}`}</div></div>`
+    : sess
     ? `<span class="avatar session" aria-hidden="true">›</span><div class="info"><h2 class="panel-title" style="margin:0">${esc(c.title)} ${pill(c.status)}</h2>
         <div class="muted">${c.archived ? "已归档，只读" : `项目会话 · ${esc(g?.name || "")} · ${peer ? `没 @ 时由 ${esc(peer.name)} 回答` : "@ 谁谁接"}，只有你看得到`}</div></div>`
     : dm && !c.primary
@@ -3392,6 +3447,7 @@ function renderThread() {
       ? `${g ? '<button type="button" class="ghost" id="sess-restore">恢复</button>' : ""}<button type="button" class="danger" id="conv-del">删除</button>`
       : '<button type="button" class="ghost" id="sess-rename">改名</button><button type="button" class="ghost" id="sess-archive">归档</button>')
     : c.archived ? '<button type="button" class="danger" id="conv-del">删除</button>'
+    : c.kind === "routine" ? (c.can_clear ? '<button type="button" class="ghost" id="conv-clear" title="清空这个定时会话的记录（推送人共用），执行者从新的会话开始">清空记录</button>' : "")
     : c.kind === "project" && g ? `<button type="button" class="ghost" id="sess-new" title="在这个项目里单独聊，不打扰群聊；只有你看得到">新会话</button>${c.is_host === false ? ""
       : '<button type="button" class="ghost" id="conv-clear" title="清空聊天记录，成员从新的会话开始">清空记录</button>'}`
     : c.is_host === false ? ""  // 共享项目的群聊只有主持人能清空
@@ -3405,13 +3461,15 @@ function renderThread() {
     // 左边切换这个项目里的对话（群聊、自己的项目会话、新会话），右边是当前对话的状态和操作
     const live = S.snap.conversations.filter((x) => x.project_id === g.id && !x.archived);
     const group = live.find((x) => x.kind === "project");
-    const mine = live.filter((x) => x.kind === "session" && (x.message_count || x.id === c.id));
+    const mine = live.filter((x) => (x.kind === "session" || x.kind === "routine") && (x.message_count || x.id === c.id));
     const sw = (x, label, title) => `<a href="#${esc(x.id)}" ${x.id === c.id ? 'aria-current="page"' : ""} title="${esc(title)}">${esc(label)}</a>`;
     const switcher = `<nav class="conv-switch" aria-label="这个项目里的对话">
       ${group ? sw(group, "群聊", `${c.members.length} 名成员 · @ 谁，谁接任务`) : ""}
-      ${mine.map((x) => sw(x, x.title, `项目会话：只有你看得到${aname(x.agent_id) ? `，没 @ 时由 ${aname(x.agent_id)} 回答` : ""}`)).join("")}
+      ${mine.map((x) => x.kind === "routine" ? sw(x, `⏰ ${x.title}`, "定时会话：只有这个定时的推送人看得到")
+        : sw(x, x.title, `项目会话：只有你看得到${aname(x.agent_id) ? `，没 @ 时由 ${aname(x.agent_id)} 回答` : ""}`)).join("")}
       <button type="button" class="ghost sm" id="sess-new" title="在这个项目里单独聊，不打扰群聊；只有你看得到">＋ 新会话</button></nav>`;
-    const note = sess ? '<span class="muted sess-note">只有你看得到</span>' : "";
+    const note = sess ? '<span class="muted sess-note">只有你看得到</span>'
+      : c.kind === "routine" ? '<span class="muted sess-note">只有推送人看得到</span>' : "";
     const small = (html) => html.replaceAll('class="ghost"', 'class="ghost sm"');
     $("#thread-head").innerHTML = switcher + stale + note + pill(c.status) + small(sideBtn + actions.replace(/<button[^>]*id="sess-new"[^>]*>[^<]*<\/button>/, ""));
   } else {
@@ -3477,6 +3535,7 @@ function renderThread() {
     if (m.role === "event" && m.draft_id && c.drafts?.[m.draft_id]) return draftCard(c.drafts[m.draft_id]);
     if (m.role === "event" && m.held_id && c.held?.[m.held_id]) return heldCard(c.held[m.held_id]);
     if (m.role === "event") return `<li class="msg event"><span>${esc(m.text)}</span><span class="muted">${time(m.ts)}</span></li>`;
+    if (m.role === "routine") return routineMsg(m, c);
     if (m.role === "system") {
       // 只有 @ 它的人能续接（resumable）；失败说明本身看得到对话的人都看得到
       const resume = lastSys[m.agent_id] === i && (c.resumable || []).includes(m.agent_id) && !c.live?.[m.agent_id]
@@ -3820,14 +3879,28 @@ async function loadSchedules() {
   if (S.view === "chats" && S.conv?.is_home) renderMembers();
 }
 
+const SCHED_STATUS = { done: "已完成", nothing_new: "没有新情况", error: "出错", failed: "没送达", skipped: "跳过（上一次还在跑）",
+  missed: "错过", delivered: "进行中", pending: "等待", stopped: "被终止" };
+const SCHED_PAUSED = { user: "已停用", failures: "连续失败，已停用", conversation_gone: "推送会话不在了", ended: "已结束" };
+const schedTime = (ts, tz) => {
+  try { return new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", weekday: "short", hour: "2-digit", minute: "2-digit",
+    ...(tz ? { timeZone: tz } : {}) }).format(new Date(ts * 1000)); } catch { return new Date(ts * 1000).toLocaleString(); }
+};
+
 function schedulesHtml() {
   if (!S.schedules) { loadSchedules(); return '<li class="empty">加载中…</li>'; }
-  return S.schedules.map((x) => `<li><span class="m-body"><span class="n">${esc(x.title)}</span>
-      <span class="s">${esc(x.when)} · ${esc(x.by)}${x.agent_id !== S.me?.assistant_id ? ` · 唤醒 ${esc(x.agent_name)}` : ""}${x.error ? ` · ${esc(x.error)}` : ""}</span></span>
+  return S.schedules.map((x) => {
+    const state = x.enabled ? (x.next_run_at ? `下次 ${schedTime(x.next_run_at, x.tz)}` : "") : (SCHED_PAUSED[x.paused_reason] || "已停用");
+    const last = x.last_run ? ` · 上次${SCHED_STATUS[x.last_run.status] ? `：${SCHED_STATUS[x.last_run.status]}` : ""}` : "";
+    const where = x.conversation?.missing ? " · 推送会话不在了" : x.conversation?.primary || !x.conversation_id ? "" : ` · 在「${esc(x.conversation.title)}」`;
+    return `<li><span class="m-body"><span class="n">${esc(x.title)}</span>
+      <span class="s">${esc(x.when)} · ${esc(x.by)}${x.agent_id !== S.me?.assistant_id ? ` · 唤醒 ${esc(x.agent_name)}` : ""}${where}</span>
+      <span class="s">${esc(state)}${last}${x.error ? ` · ${esc(x.error)}` : ""}</span></span>
       <label class="switch"><input type="checkbox" data-sched="${esc(x.id)}" ${x.enabled ? "checked" : ""}> 启用</label>
+      ${x.wake ? "" : `<button type="button" class="ghost icon sm" data-sched-edit="${esc(x.id)}" aria-label="修改定时 ${esc(x.title)}" title="修改">${ICON.edit}</button>`}
       <button type="button" class="ghost icon sm rm" data-sched-del="${esc(x.id)}" aria-label="删除定时 ${esc(x.title)}" title="删除">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 8h8"/></svg></button></li>`).join("")
-    || '<li class="empty">还没有定时</li>';
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 8h8"/></svg></button></li>`;
+  }).join("") || '<li class="empty">还没有定时</li>';
 }
 
 function bindSchedules(box) {
@@ -3840,6 +3913,398 @@ function bindSchedules(box) {
     if (!confirm("删除这个定时？删了就不会再到点。")) return;
     try { await api(`/api/schedules/${b.dataset.schedDel}`, { method: "DELETE" }); await loadSchedules(); } catch (e) { err(e); }
   }));
+  $("[data-sched-new]", box)?.addEventListener("click", () => editSchedule(null));
+  box.querySelectorAll("[data-sched-edit]").forEach((b) => b.addEventListener("click", () =>
+    editSchedule(S.schedules?.find((x) => x.id === b.dataset.schedEdit) || null)));
+}
+
+// 定时的时间：表单里的几种常见写法 ↔ 五段 cron
+const SCHED_KINDS = [["daily", "每天"], ["weekdays", "工作日"], ["weekly", "每周"], ["monthly", "每月"], ["hourly", "每小时"],
+  ["minutes", "每隔几分钟"], ["once", "一次"], ["cron", "自定义 cron"]];
+function cronFromForm(f) {
+  const [h, m] = (f.sched_time.value || "09:00").split(":").map((x) => Number(x));
+  switch (f.sched_kind.value) {
+    case "daily": return `${m} ${h} * * *`;
+    case "weekdays": return `${m} ${h} * * 1-5`;
+    case "weekly": return `${m} ${h} * * ${f.sched_dow.value}`;
+    case "monthly": return `${m} ${h} ${f.sched_dom.value || 1} * *`;
+    case "hourly": return `${f.sched_minute.value || 0} * * * *`;
+    case "minutes": { const n = Math.max(1, Number(f.sched_every.value) || 1); return n === 1 ? "* * * * *" : `*/${n} * * * *`; }
+    case "cron": return f.sched_cron.value.trim();
+    default: return "";
+  }
+}
+function formFromCron(cron) {
+  const p = (cron || "").split(" "), num = (x) => /^\d+$/.test(x);
+  const time = num(p[0]) && num(p[1]) ? `${p[1].padStart(2, "0")}:${p[0].padStart(2, "0")}` : "09:00";
+  if (p.length !== 5) return { kind: "daily", time };
+  if (num(p[0]) && num(p[1]) && p[3] === "*") {
+    if (p[2] === "*" && p[4] === "*") return { kind: "daily", time };
+    if (p[2] === "*" && p[4] === "1-5") return { kind: "weekdays", time };
+    if (p[2] === "*" && /^[0-7]$/.test(p[4])) return { kind: "weekly", time, dow: p[4] === "7" ? "0" : p[4] };
+    if (num(p[2]) && p[4] === "*") return { kind: "monthly", time, dom: p[2] };
+  }
+  if (p[1] === "*" && p[2] === "*" && p[3] === "*" && p[4] === "*") {
+    if (num(p[0])) return { kind: "hourly", time, minute: p[0] };
+    if (p[0] === "*") return { kind: "minutes", time, every: "1" };
+    if (/^\*\/\d+$/.test(p[0])) return { kind: "minutes", time, every: p[0].slice(2) };
+  }
+  return { kind: "cron", time, cron };
+}
+// 一次性的到点时间、结束时间按表单里选的时区填（空 = 浏览器本地）：墙上时间 ↔ 时间戳
+const tzShift = (ms, tz) => {  // 那个时区比 UTC 快多少毫秒；时区不认识就按浏览器本地
+  try {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit",
+      day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(ms / 1000) * 1000;
+  } catch { return -new Date(ms).getTimezoneOffset() * 60000; }
+};
+const localInput = (ts, tz) => {
+  const ms = ts * 1000, shift = tz ? tzShift(ms, tz) : -new Date(ms).getTimezoneOffset() * 60000;
+  return new Date(ms + shift).toISOString().slice(0, 16);
+};
+const inputTs = (v, tz) => {
+  if (!v) return null;
+  if (!tz) return new Date(v).getTime() / 1000;
+  const [d, t] = v.split("T"), [Y, M, D] = d.split("-").map(Number), [h, m] = t.split(":").map(Number);
+  const wall = Date.UTC(Y, M - 1, D, h, m);
+  const first = wall - tzShift(wall, tz);
+  return (wall - tzShift(first, tz)) / 1000;  // 再算一次：跨夏令时切换的那天偏移会变
+};
+const sameMinute = (a, b) => a != null && b != null && Math.floor(a / 60) === Math.floor(b / 60);
+
+// 新建 / 修改定时任务的表单（docs/scheduled-tasks.md 9.1）：“定时任务”页、助理与定时、项目页都用这一个。
+// preset：新建时预先填好的（scope、project_id、agent_id、title、instruction、cron）
+const editSchedule = (x) => editRoutine(x, { scope: "personal" });
+async function editRoutine(x, preset = {}) {
+  let dlg = $("#sched-edit");
+  if (!dlg) { dlg = Object.assign(document.createElement("dialog"), { id: "sched-edit", className: "preview confirm-card sched-dlg" }); document.body.append(dlg); }
+  const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  const mine = (S.snap?.agents || []).filter((a) => a.owner_id === S.me?.id);
+  const cron0 = x ? x.cron : preset.cron || "";
+  const init = x ? (x.cron ? formFromCron(x.cron) : { kind: "once", time: "09:00" }) : cron0 ? formFromCron(cron0) : { kind: "weekdays", time: "09:00" };
+  const opt = (v, t, on) => `<option value="${esc(v)}" ${on ? "selected" : ""}>${esc(t)}</option>`;
+  const projects = S.snap?.projects || [];
+  const scope0 = x ? x.scope : preset.scope || (preset.project_id ? "project" : "personal");
+  const pid0 = x?.project_id || preset.project_id || projects[0]?.id || "";
+  const people = {};  // 项目 id → {用户 id: 邮箱}：推送人的选项（项目详情里有）
+  const loadPeople = async (pid) => {
+    if (!pid || people[pid]) return;
+    try { people[pid] = (await api(`/api/projects/${pid}`)).participant_emails || {}; } catch { people[pid] = {}; }
+  };
+  await loadPeople(scope0 === "project" ? pid0 : "");
+  dlg.innerHTML = `<form method="dialog" class="preview-card sched-form" aria-labelledby="se-title">
+    <h2 id="se-title">${x ? `修改定时「${esc(x.title)}」` : "新建定时任务"}</h2>
+    ${x ? `<p class="muted small">${x.scope === "project" ? `项目「${esc(x.project_name || "")}」的定时` : "个人定时"}</p>` : `<div class="field"><span class="field-label">范围</span>
+      <div class="seg" role="radiogroup" aria-label="范围">
+        <label><input type="radio" name="sched_scope" value="personal" ${scope0 !== "project" ? "checked" : ""}> 个人</label>
+        <label><input type="radio" name="sched_scope" value="project" ${scope0 === "project" ? "checked" : ""} ${projects.length ? "" : "disabled"}> 项目</label></div>
+      <select name="sched_project" aria-label="哪个项目" data-scope="project">${projects.map((g) => opt(g.id, g.name, g.id === pid0)).join("")}</select></div>`}
+    <div class="field"><label for="se-title-in">名字</label><input id="se-title-in" name="sched_title" maxlength="60" required value="${esc(x?.title || preset.title || "")}" placeholder="周报"></div>
+    <div class="field"><label for="se-instr">到点时让它做什么</label><textarea id="se-instr" name="sched_instruction" rows="3" maxlength="2000" required
+      placeholder="整理这周的进展，按项目列出">${esc(x?.instruction || preset.instruction || "")}</textarea></div>
+    <div class="field"><label for="se-kind">什么时候</label><div class="sched-when">
+      <select id="se-kind" name="sched_kind">${SCHED_KINDS.map(([v, t]) => opt(v, t, v === init.kind)).join("")}</select>
+      <select name="sched_dow" aria-label="周几" data-for="weekly">${[1, 2, 3, 4, 5, 6, 0].map((d) => opt(d, `周${"日一二三四五六"[d]}`, String(d) === (init.dow || "1"))).join("")}</select>
+      <input name="sched_dom" type="number" min="1" max="31" value="${esc(init.dom || "1")}" aria-label="几号" data-for="monthly">
+      <input name="sched_time" type="time" value="${esc(init.time)}" aria-label="几点" data-for="daily weekdays weekly monthly">
+      <input name="sched_minute" type="number" min="0" max="59" value="${esc(init.minute || "0")}" aria-label="第几分" data-for="hourly">
+      <input name="sched_every" type="number" min="1" max="1440" value="${esc(init.every || "30")}" aria-label="每隔几分钟" data-for="minutes">
+      <input name="sched_at" type="datetime-local" value="${x?.at ? localInput(x.at, x.tz) : ""}" aria-label="到点时间（按下面的时区）" data-for="once">
+      <input name="sched_cron" value="${esc(init.cron || "")}" placeholder="分 时 日 月 周" aria-label="cron" data-for="cron">
+    </div></div>
+    <div class="field"><label for="se-tz">时区</label><input id="se-tz" name="sched_tz" list="se-tzs" value="${esc(x ? x.tz : S.me?.tz || browserTz)}" placeholder="空 = 服务器时间">
+      <datalist id="se-tzs">${[browserTz, "Asia/Shanghai", "UTC", "America/New_York", "Europe/London"].filter(Boolean).map((z) => `<option value="${esc(z)}">`).join("")}</datalist></div>
+    <p class="muted small sched-preview" aria-live="polite"></p>
+    <div class="field"><label for="se-end">结束时间（可空，按上面的时区）</label><input id="se-end" name="sched_end" type="datetime-local" value="${x?.end_at ? localInput(x.end_at, x.tz) : ""}"></div>
+    <div class="field" data-scope="personal"><label for="se-agent">叫谁做</label><select id="se-agent" name="sched_agent">${mine.map((a) => opt(a.id, a.id === S.me?.assistant_id ? `${a.name}（你的助理）` : a.name,
+      a.id === (x?.scope !== "project" && x?.agent_id || preset.agent_id || S.me?.assistant_id))).join("")}</select></div>
+    <div class="field" data-scope="project"><label for="se-exec">叫谁做</label><select id="se-exec" name="sched_exec"></select>
+      <p class="muted small se-exec-hint"></p></div>
+    <div class="field" data-scope="project"><span class="field-label">推送给谁</span>
+      <div class="seg" role="radiogroup" aria-label="推送给谁">
+        <label><input type="radio" name="sched_to" value="all" ${!x || x.recipients == null ? "checked" : ""}> 全体参与者</label>
+        <label><input type="radio" name="sched_to" value="some" ${x && x.recipients != null ? "checked" : ""}> 指定的人</label></div>
+      <div class="se-people checks"></div>
+      <p class="muted small">只有推送人看得到结果所在的会话、收到提醒；推送人和主持人能改、停、删这个定时。</p></div>
+    <div class="field"><label for="se-conv">结果放在哪</label><select id="se-conv" name="sched_conv"></select></div>
+    <p class="error" role="alert"></p>
+    <div class="actions"><button type="button" class="ghost" data-cancel>取消</button><button type="submit" value="ok">${x ? "保存" : "新建"}</button></div></form>`;
+  const f = $("form", dlg);
+  $("[data-cancel]", f).addEventListener("click", () => dlg.close());
+  const scope = () => x ? x.scope : (f.querySelector("[name=sched_scope]:checked")?.value || "personal");
+  const pid = () => x ? x.project_id : f.sched_project?.value || "";
+  const fillProject = () => {  // 执行者、推送人、推送会话的选项跟着项目走
+    const g = proj(pid()), ppl = people[pid()] || {};
+    const execNow = x?.scope === "project" ? (x.agent_id ? `a:${x.agent_id}` : `r:${x.role}`) : preset.agent_id ? `a:${preset.agent_id}` : "";
+    const members = (g?.member_ids || []).map(agent).filter(Boolean);
+    const roles = Object.entries(g?.roles || {});
+    const first = execNow || (members.some((a) => a.id === S.me?.assistant_id) ? `a:${S.me.assistant_id}` : members[0] ? `a:${members[0].id}` : "");
+    f.sched_exec.innerHTML = `<optgroup label="成员">${members.map((a) => opt(`a:${a.id}`, a.mine ? a.name : `${a.name}（${a.owner_email || "别人"} 的）`, `a:${a.id}` === first)).join("")}</optgroup>
+      ${roles.length ? `<optgroup label="角色（到点叫角色当时的成员）">${roles.map(([k, r]) => opt(`r:${k}`, `${r.name || k} · ${(r.members || []).filter((m) => g.member_ids.includes(m)).length} 个`, `r:${k}` === first)).join("")}</optgroup>` : ""}`;
+    const chosen = new Set(x?.scope === "project" && x.recipients ? x.recipients : [S.me?.id]);
+    $(".se-people", f).innerHTML = Object.entries(ppl).map(([u, e]) => `<label class="check"><input type="checkbox" name="sched_people" value="${esc(u)}" ${chosen.has(u) ? "checked" : ""}>${esc(u === S.me?.id ? `${e}（你）` : e)}</label>`).join("")
+      || '<span class="muted small">加载中…</span>';
+    const sessions = (S.snap?.conversations || []).filter((c) => c.kind === "session" && c.project_id === pid() && !c.archived && c.owner_id === S.me?.id);
+    const keep = x?.scope === "project" ? opt("keep", x.conversation?.missing ? "照旧（推送会话不在了，要换一个）" : `照旧：${x.conversation?.kind === "project" ? "项目群聊" : `「${x.conversation?.title || ""}」`}`, true) : "";
+    f.sched_conv.innerHTML = `${keep}${opt("new", "新开一个定时会话（只有推送人看得到）", !x)}${opt("chat", "项目群聊（项目里的人都看得到）", false)}
+      ${sessions.map((c) => opt(c.id, `我的项目会话「${c.title}」（只推给我时能选）`, false)).join("")}`;
+    syncExec();
+  };
+  const syncExec = () => {
+    const v = f.sched_exec?.value || "", g = proj(pid());
+    const hint = $(".se-exec-hint", f);
+    if (v.startsWith("r:")) {
+      const r = g?.roles?.[v.slice(2)] || {}, ms = (r.members || []).filter((m) => g.member_ids.includes(m));
+      hint.textContent = ms.length ? `现在是 ${ms.map(aname).join("、")}：每次叫 ${ms.length} 个 Agent，各跑各的` : "这个角色现在没有成员：到点会记为失败";
+    } else {
+      const a = agent(v.slice(2));
+      hint.textContent = a && !a.mine ? `${a.owner_email || "别人"} 的 Agent：以它的所有者的名义、用所有者的资源运行，所有者看得到、停得了` : "";
+    }
+  };
+  const fillPersonal = () => {
+    const keepText = x?.scope !== "project" && x ? (x.conversation?.primary || !x.conversation_id ? "照旧：和它的私聊主会话" : `照旧：「${x.conversation?.title || "原来的会话"}」`) : "";
+    f.sched_conv.innerHTML = `${keepText ? opt("keep", keepText, true) : ""}${opt("new", "新开一个会话", !x)}${opt("main", "和它的私聊主会话", false)}`;
+  };
+  const sync = async () => {
+    f.querySelectorAll("[data-for]").forEach((el) => { el.hidden = !el.dataset.for.split(" ").includes(f.sched_kind.value); });
+    const sc = scope();
+    f.querySelectorAll("[data-scope]").forEach((el) => { el.hidden = el.dataset.scope !== sc; });
+    if (sc === "project") {
+      $(".se-people", f).hidden = f.querySelector("[name=sched_to]:checked")?.value !== "some";
+      if (f._pid !== pid()) { f._pid = pid(); await loadPeople(pid()); fillProject(); }
+    } else if (f._pid !== "") { f._pid = ""; fillPersonal(); }
+  };
+  let seq = 0;
+  const preview = async () => {
+    const box = $(".sched-preview", f), cron = cronFromForm(f), tz = f.sched_tz.value.trim(), my = ++seq;
+    if (f.sched_kind.value === "once" || !cron) { box.textContent = ""; return; }
+    try {
+      const next = await api(`/api/routines/preview?cron=${encodeURIComponent(cron)}&tz=${encodeURIComponent(tz)}`);
+      if (my === seq) box.textContent = next.length ? `接下来 3 次：${next.map((t) => schedTime(t, tz)).join("；")}` : "这个时间永远不会到点";
+    } catch (e) { if (my === seq) box.textContent = e.message; }
+  };
+  f._pid = null;
+  await sync(); preview();
+  f.addEventListener("change", async (e) => {
+    if (e.target.name === "sched_exec") { syncExec(); return; }
+    await sync(); preview();
+  });
+  f.addEventListener("input", (e) => { if (e.target.name === "sched_cron" || e.target.name === "sched_tz") preview(); });
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const once = f.sched_kind.value === "once", tz = f.sched_tz.value.trim(), sc = scope();
+    const at = once ? inputTs(f.sched_at.value, tz) : null;
+    let endAt = inputTs(f.sched_end.value, tz);
+    if (x && tz === x.tz && sameMinute(endAt, x.end_at)) endAt = x.end_at;  // 表单只到分钟：没动就原样留着
+    const body = { title: f.sched_title.value.trim(), instruction: f.sched_instruction.value.trim(), tz, end_at: endAt,
+      conversation: f.sched_conv.value, ...(once ? { at } : { cron: cronFromForm(f) }) };
+    if (once && !at) { $(".error", f).textContent = "选一个到点时间"; return; }
+    if (sc === "project") {
+      const v = f.sched_exec.value;
+      if (!v) { $(".error", f).textContent = "选一个执行的成员或角色"; return; }
+      if (!x || v !== (x.agent_id ? `a:${x.agent_id}` : `r:${x.role}`)) Object.assign(body, v.startsWith("r:") ? { role: v.slice(2), agent_id: "" } : { agent_id: v.slice(2), role: "" });
+      const some = f.querySelector("[name=sched_to]:checked")?.value === "some";
+      const picked = [...f.querySelectorAll("[name=sched_people]:checked")].map((el) => el.value);
+      if (some && !picked.length) { $(".error", f).textContent = "至少选一个推送人"; return; }
+      body.recipients = some ? picked : "all";
+      if (!x) body.project_id = pid();
+    } else body.agent_id = f.sched_agent.value || null;
+    if (x && body.conversation === "keep") delete body.conversation;
+    if (x && x.cron && body.cron === x.cron) delete body.cron;
+    if (x && !x.cron && once && tz === x.tz && sameMinute(at, x.at)) delete body.at;
+    try {
+      const v = await api(x ? `/api/routines/${x.id}` : "/api/routines", { method: x ? "PATCH" : "POST", body });
+      dlg.close("ok");
+      if (!x && S.view === "routines") S.routineSel = v.id;
+      await Promise.all([loadSchedules(), loadRoutines()]);
+    } catch (err) { $(".error", f).textContent = err.message; }
+  });
+  dlg.showModal();
+  f.sched_title.focus();
+}
+
+// ---------- 侧栏的“定时任务”（docs/scheduled-tasks.md 9.1）：我的个人定时与我参与的项目的定时 ----------
+const ROUTINE_FILTERS = [["", "全部"], ["mine", "我的（个人）"], ["inbox", "推送给我的"], ["my_agents", "唤醒我的 Agent 的"], ["paused", "已暂停"]];
+const ROUTINE_PAUSED = { ...SCHED_PAUSED, agent_gone: "执行的 Agent 不在项目里了", role_gone: "执行的角色被删了",
+  no_recipients: "推送人都不在项目里了", agent_paused: "执行 Agent 的所有者暂停了它" };
+const ROUTINE_FIX = { agent_gone: "换执行者", role_gone: "换执行者", agent_paused: "换执行者", no_recipients: "选推送人", conversation_gone: "选会话" };
+const ROUTINE_EXAMPLES = [
+  { title: "各项目进展", instruction: "汇总我参与的各项目里进行中的任务、等我处理的事和新动态，按项目列出。没有新情况就只回一句“没有新情况”。", cron: "0 9 * * 1-5", scope: "personal" },
+  { title: "周报", instruction: "整理这个项目上周的进展：完成了什么、卡在哪里、这周要做什么，写成一份周报。", cron: "0 9 * * 1", scope: "project" },
+];
+const viewerTz = () => S.me?.tz || Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+
+async function loadRoutines() {
+  const f = S.routineFilter ||= { filter: "", project: "" };
+  const q = new URLSearchParams({ filter: f.filter, project_id: f.project });
+  try { S.routines = await api(`/api/routines?${q}`); } catch (e) { S.routines = { error: e.message }; }
+  if (S.view === "routines") renderRoutinesView();
+}
+
+function routineWho(x) {
+  if (x.scope !== "project") return esc(x.agent_name || "");
+  if (x.agent_id) return esc(x.agent_name || aname(x.agent_id));
+  const n = (x.executors || []).filter((e) => e.participating).length;
+  return `角色「${esc(x.role_name || x.role)}」· ${n} 个`;
+}
+function routineTo(x) {
+  if (x.scope !== "project") return "你";
+  return x.recipients_view === "all" ? "全体参与者" : (x.recipients_view || []).map((e) => esc(e === S.me?.email ? "你" : e)).join("、");
+}
+function routineWhere(x) {
+  const c = x.conversation || {};
+  if (c.missing) return '<span class="warn">推送会话不在了</span>';
+  if (x.scope !== "project") {
+    const t = c.primary || !x.conversation_id ? "私聊主会话" : `「${esc(c.title)}」`;
+    return c.primary || !x.conversation_id ? `<a href="#dm-${esc(x.agent_id)}">${t}</a>` : `<a href="#${esc(c.id)}">${t}</a>`;
+  }
+  const t = c.kind === "project" ? "项目群聊" : `「${esc(c.title)}」`;
+  return c.can_open ? `<a href="#${esc(c.id)}">${t}</a>` : `${t}（只有推送人看得到）`;
+}
+function routineState(x) {
+  if (x.enabled) return x.next_run_at ? `下次 ${schedTime(x.next_run_at, viewerTz())}` : "启用";
+  return ROUTINE_PAUSED[x.paused_reason] || "已暂停";
+}
+
+function renderRoutinesView() {
+  const f = S.routineFilter ||= { filter: "", project: "" };
+  if (!S.routines) loadRoutines();
+  const projects = S.snap?.projects || [];
+  setHtml($("#routine-filter"), `${ROUTINE_FILTERS.map(([v, t]) => `<button type="button" class="chip" data-rf="${v}" aria-pressed="${f.filter === v}">${t}</button>`).join("")}
+    <label for="routine-project" class="sr-only">按项目筛选</label>
+    <select id="routine-project"><option value="">所有项目</option>${projects.map((g) => `<option value="${esc(g.id)}" ${g.id === f.project ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select>`);
+  const list = Array.isArray(S.routines) ? S.routines : [];
+  const filtered = !!(f.filter || f.project);
+  const box = $("#routine-list");
+  if (!S.routines) setHtml(box, '<li class="empty">加载中…</li>');
+  else if (S.routines.error) setHtml(box, `<li class="empty">${esc(S.routines.error)}</li>`);
+  else if (!list.length) setHtml(box, filtered ? '<li class="empty">没有符合筛选的定时任务</li>'
+    : `<li class="routine-empty"><p>还没有定时任务</p><div class="actions">${ROUTINE_EXAMPLES.map((e, i) => `<button type="button" class="ghost" data-rex="${i}">${i ? "每周一在项目里出周报" : "每个工作日早上给我一份各项目进展"}</button>`).join("")}</div></li>`);
+  else setHtml(box, list.map((x) => `<li class="routine-row${x.id === S.routineSel ? " sel" : ""}" data-rid="${esc(x.id)}">
+      <button type="button" class="routine-main" data-ropen="${esc(x.id)}" aria-label="查看定时 ${esc(x.title)}">
+        <span class="n">${x.scope === "project" ? "" : "⏰ "}${esc(x.title)} <span class="vis-tag ${x.scope === "project" ? "shared" : ""}">${x.scope === "project" ? esc(x.project_name || "项目") : "个人"}</span>${x.wake ? ' <span class="vis-tag">叫醒</span>' : ""}</span>
+        <span class="s">${esc(x.when)} · ${routineState(x)}</span>
+        <span class="s">执行：${routineWho(x)} · 推送给 ${routineTo(x)}</span></button>
+      <span class="s routine-where">结果在 ${routineWhere(x)}</span>
+      <span class="routine-ops">
+        ${!x.enabled && !x.wake && ROUTINE_FIX[x.paused_reason] && x.can_manage ? `<button type="button" class="ghost sm" data-redit="${esc(x.id)}">${ROUTINE_FIX[x.paused_reason]}</button>` : ""}
+        ${x.can_manage ? `<label class="switch"><input type="checkbox" data-rtoggle="${esc(x.id)}" ${x.enabled ? "checked" : ""}> 启用</label>
+        ${x.wake ? "" : `<button type="button" class="ghost sm" data-rrun="${esc(x.id)}">现在跑一次</button>
+        <button type="button" class="ghost icon sm" data-redit="${esc(x.id)}" aria-label="修改定时 ${esc(x.title)}" title="修改">${ICON.edit}</button>`}
+        <button type="button" class="ghost icon sm rm" data-rdel="${esc(x.id)}" aria-label="删除定时 ${esc(x.title)}" title="删除">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 8h8"/></svg></button>` : ""}
+      </span></li>`).join(""));
+  renderRoutineDetail();
+}
+
+async function renderRoutineDetail() {
+  const box = $("#routine-detail"), id = S.routineSel;
+  const x = Array.isArray(S.routines) ? S.routines.find((r) => r.id === id) : null;
+  if (!x) { setHtml(box, placeholder("点一个定时任务，看完整指令和最近的执行记录。")); return; }
+  if (S.routineRuns?.id !== id) {
+    S.routineRuns = { id, list: null };
+    api(`/api/routines/${id}/runs?limit=20`).then((r) => { if (S.routineRuns?.id === id) { S.routineRuns.list = r; renderRoutineDetail(); } })
+      .catch((e) => { if (S.routineRuns?.id === id) { S.routineRuns.list = { error: e.message }; renderRoutineDetail(); } });
+  }
+  const runs = S.routineRuns.list;
+  const dur = (r) => r.fired_at && r.finished_at ? `${Math.max(1, Math.round(r.finished_at - r.fired_at))} 秒` : "";
+  const runLink = (r) => {
+    const c = r.conversation_id && S.snap?.conversations.find((v) => v.id === r.conversation_id);
+    return c ? `<a href="#${esc(c.id)}">看那一轮</a>` : "";
+  };
+  const runsHtml = !runs ? '<li class="empty">加载中…</li>' : runs.error ? `<li class="empty">${esc(runs.error)}</li>`
+    : runs.map((r) => `<li><span class="m-body"><span class="n">${schedTime(r.scheduled_for, viewerTz())}${r.catch_up ? "（补跑）" : ""} · ${esc(SCHED_STATUS[r.status] || r.status)}</span>
+        <span class="s">${[dur(r), (r.targets || []).length > 1 ? r.targets.map((t) => `${esc(aname(t.agent_id))}：${esc(SCHED_STATUS[t.status] || t.status)}`).join("，") : "",
+          r.reason ? esc(r.reason) : ""].filter(Boolean).join(" · ")}</span></span>${runLink(r)}</li>`).join("") || '<li class="empty">还没跑过</li>';
+  const exec = x.scope === "project" && (x.executors || []).length ? `<dt>执行者</dt><dd><ul class="member-list">${x.executors.map((e) => `<li><span class="m-body"><span class="n">${esc(e.name)}</span>
+      <span class="s">${esc(e.owner || "")} 的${e.participating ? "" : " · 已拿掉"}</span></span>
+      ${(x.my_agents || []).includes(e.id) ? `<button type="button" class="ghost sm" data-rpart="${esc(e.id)}" data-on="${e.participating ? "0" : "1"}">${e.participating ? (x.agent_id ? "暂停它" : "拿掉") : "放回"}</button>` : ""}</li>`).join("")}</ul></dd>` : "";
+  setHtml(box, `<h2>${esc(x.title)} <span class="vis-tag ${x.scope === "project" ? "shared" : ""}">${x.scope === "project" ? esc(x.project_name || "项目") : "个人"}</span>${x.wake ? ' <span class="vis-tag">叫醒</span>' : ""}</h2>
+    <p class="muted">${esc(x.by || "")}</p>
+    <dl><dt>指令</dt><dd class="pre">${esc(x.instruction)}</dd>
+      <dt>时间</dt><dd>${esc(x.when)}${x.end_at ? ` · 到 ${schedTime(x.end_at, viewerTz())} 结束` : ""}${x.next_run_at ? ` · 下次 ${schedTime(x.next_run_at, viewerTz())}` : ""}</dd>
+      <dt>状态</dt><dd>${x.enabled ? "启用" : routineState(x)}${x.error ? ` · ${esc(x.error)}` : ""}${x.failures ? ` · 连续失败 ${x.failures} 次` : ""}</dd>
+      <dt>执行</dt><dd>${routineWho(x)}</dd>${exec}
+      <dt>推送给</dt><dd>${routineTo(x)}</dd>
+      <dt>结果在</dt><dd>${routineWhere(x)}</dd>
+      <dt>改动</dt><dd>第 ${x.revision} 版</dd></dl>
+    <p class="error" role="alert"></p>
+    ${x.can_manage ? `<div class="actions">${x.wake ? "" : `<button type="button" data-redit="${esc(x.id)}">修改</button>
+      <button type="button" class="ghost" data-rrun="${esc(x.id)}">现在跑一次</button>`}
+      <button type="button" class="ghost danger" data-rdel="${esc(x.id)}">删除</button></div>` : ""}
+    <h3>最近的执行记录</h3><ul class="member-list routine-runs">${runsHtml}</ul>`);
+}
+
+function bindRoutines() {
+  const view = $("#view-routines");
+  const err = (e) => alert(e.message);
+  const find = (id) => (Array.isArray(S.routines) ? S.routines : []).find((x) => x.id === id);
+  view.addEventListener("click", async (e) => {
+    const t = e.target.closest("button");
+    if (!t) return;
+    if (t.id === "routine-new") { editRoutine(null, S.routineFilter?.project ? { scope: "project", project_id: S.routineFilter.project } : {}); return; }
+    if (t.dataset.rf !== undefined) { S.routineFilter.filter = t.dataset.rf; S.routines = null; renderRoutinesView(); return; }
+    if (t.dataset.rex !== undefined) {
+      const ex = ROUTINE_EXAMPLES[+t.dataset.rex];
+      editRoutine(null, { ...ex, ...(ex.scope === "project" && S.routineFilter?.project ? { project_id: S.routineFilter.project } : {}) });
+      return;
+    }
+    if (t.dataset.ropen) { S.routineSel = t.dataset.ropen; S.routineRuns = null; renderRoutinesView(); return; }
+    if (t.dataset.redit) { editRoutine(find(t.dataset.redit)); return; }
+    try {
+      if (t.dataset.rrun) {
+        t.disabled = true;
+        const r = await api(`/api/routines/${t.dataset.rrun}/run`, { method: "POST" });
+        if (r?.status === "failed" || r?.status === "skipped") alert(`没跑起来：${r.reason || SCHED_STATUS[r.status]}`);
+        S.routineRuns = null; await loadRoutines();
+      } else if (t.dataset.rdel) {
+        const x = find(t.dataset.rdel);
+        if (!confirm(`删除定时「${x?.title || ""}」？删了就不会再到点${x?.scope === "project" ? "；它的定时会话会归档为只读" : ""}。`)) return;
+        await api(`/api/routines/${t.dataset.rdel}`, { method: "DELETE" });
+        if (S.routineSel === t.dataset.rdel) S.routineSel = null;
+        await Promise.all([loadRoutines(), loadSchedules()]);
+      } else if (t.dataset.rpart) {
+        await api(`/api/routines/${S.routineSel}/agents/${t.dataset.rpart}`, { method: "PUT", body: { participate: t.dataset.on === "1" } });
+        await loadRoutines();
+      }
+    } catch (ex) { err(ex); } finally { t.disabled = false; }
+  });
+  view.addEventListener("change", async (e) => {
+    const t = e.target;
+    if (t.id === "routine-project") { S.routineFilter.project = t.value; S.routines = null; renderRoutinesView(); return; }
+    if (t.dataset.rtoggle) {
+      try { await api(`/api/routines/${t.dataset.rtoggle}`, { method: "PATCH", body: { enabled: t.checked } }); await Promise.all([loadRoutines(), loadSchedules()]); }
+      catch (ex) { t.checked = !t.checked; err(ex); }
+    }
+  });
+}
+
+// 定时任务到点的那一条（role=routine，docs/scheduled-tasks.md 4.3）：不是哪个人说的。群聊里默认折叠成一行，
+// 点开看完整指令；推送会话里不折叠，作为这一轮的开头。推送会话的链接只有看得到它的人（推送人）点得开
+const ROUTINE_RESULT = { done: "已完成", nothing_new: "没有新情况", error: "出错", skipped: "跳过（上一次还在跑）",
+  failed: "没送达", stopped: "已终止" };
+function routineMsg(m, c) {
+  const r = m.routine || {};
+  const who = r.role ? `@角色「${esc(r.role_name || r.role)}」（${m.mentions.map((x) => esc(aname(x) || "?")).join("、")}）`
+    : m.mentions.map((x) => `@${esc(aname(x) || "?")}`).join(" ");
+  const to = r.recipients === "all" ? "全体" : (r.recipients || []).map((u) => esc(proj(c.project_id)?.participant_emails?.[u] || "参与者")).join("、");
+  const target = S.snap.conversations.find((x) => x.id === r.conversation_id);
+  const where = r.conversation_id === c.id ? "" : target ? ` · 结果在<a href="#${esc(target.id)}">「${esc(target.title)}」</a>`
+    : " · 结果在推送会话（只有推送人看得到）";
+  const results = Object.entries(r.results || {}).map(([aid, st]) =>
+    `<span class="tag">${esc(m.mentions.length > 1 ? `${aname(aid) || "?"}：` : "")}${esc(ROUTINE_RESULT[st] || st)}</span>`).join("");
+  // 指令原文存在 routine.instruction 里；旧数据去掉开头的 @名字（整段去掉：名字里可以有空格）
+  let text = r.instruction;
+  if (typeof text !== "string") {
+    text = m.text;
+    for (const x of m.mentions) { const tag = `@${aname(x)}`; if (text.startsWith(tag)) text = text.slice(tag.length).trimStart(); }
+  }
+  const body = esc(text);
+  const line = `⏰ 定时任务「${esc(r.title || "")}」${who} · 推送给 ${to}${where} ${results}`;
+  return c.kind === "project"
+    ? `<li class="msg event routine"><details><summary>${line}</summary><div class="body">${body}</div></details><span class="muted">${time(m.ts)}</span></li>`
+    : `<li class="msg event routine"><div class="content"><div>${line}</div><div class="body">${body}</div></div><span class="muted">${time(m.ts)}</span></li>`;
 }
 
 function delegBtn(t, child) {
@@ -4018,6 +4483,13 @@ function composerHint() {
   if (c.kind === "dm") {
     m.placeholder = "和它说点什么";
     $("#msg-hint").innerHTML = SEND_HINT;
+    return;
+  }
+  if (c.kind === "routine") {
+    const peer = agent(c.agent_id);
+    m.placeholder = peer ? `接着交代 ${peer.name}，或者 @ 项目里的成员` : "@ 项目里的成员把事交给它";
+    $("#msg-hint").innerHTML = (who.length ? `交给 ${who.map((a) => esc(a.name)).join("、")}`
+      : peer ? `交给 ${esc(peer.name)}` : '<span class="warn">没有 @ 任何人：消息会留在这里，但不会有 Agent 处理</span>') + ` · ${SEND_HINT}`;
     return;
   }
   if (c.kind === "session") {
@@ -4628,6 +5100,7 @@ const MODAL_CLOSE = {
   "board-detail": () => { S.reqSel = null; S.taskSel = null; renderBoard(); },
   "agent-editor": () => { S.agentSel = null; S.agentNew = false; renderAgents(); renderAgentEditor(true); },
   "skill-editor": () => { S.skillSel = null; renderSkillsView(); },
+  "routine-detail": () => { S.routineSel = null; S.routineRuns = null; renderRoutinesView(); },
   "conn-detail": () => { S.connSel = null; S.connPanel = null; $("#conn-detail").dataset.sig = ""; renderConnectorsView(); },
   "project-editor": () => { S.projectEdit = false; S.projectNew = false; renderProjectEditor(true); },
   "device-detail": () => {

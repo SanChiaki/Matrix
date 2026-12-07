@@ -24,7 +24,7 @@ from . import db as dbmod
 from .compat import current_call
 from .models import (BRIEF_LIMIT, MESSAGE_EDITS, AgentNode, Approval, BriefSuggestion, Connection, ConnectorNeed, Conversation,
                      Decision, Delegation, Device, Draft, Held, ImBinding, ImChannel,
-                     KnowledgeItem, Message, Project, Proposal, Question, Release, ResourceRef, SandboxRecord, Schedule, Seat, Task, TaskStatus, User,
+                     KnowledgeItem, Message, Project, Proposal, Question, Release, ResourceRef, RoutineRun, SandboxRecord, Schedule, Seat, Task, TaskStatus, User,
                      UserRequest,
                      new_id, seat_id)
 
@@ -326,7 +326,9 @@ class Store:
         self.connections: dict[str, Connection] = {}  # 我的连接器（凭证不在这里，见 vault.py）
         self.drafts: dict[str, Draft] = {}     # 助理在助理对话里起草、等主人确认的消息
         self.held: dict[str, Held] = {}        # 用到别处资料、等所有者确认的输出（不变量 22）
-        self.schedules: dict[str, Schedule] = {}  # 主人的定时（到点唤醒自己 Agent 的私聊）
+        self.schedules: dict[str, Schedule] = {}  # 定时任务（models.Routine；存储键沿用 schedules）
+        self.routine_runs: dict[str, RoutineRun] = {}  # 定时任务每次到点的记录（每个定时留最近 ROUTINE_RUNS_KEPT 条）
+        self._runs_by: dict[str, list[str]] = {}  # 定时 id → 它的执行记录 id（按记下的先后）：不用每次扫全部记录；不落盘，读入时重建
         self.releases: dict[str, Release] = {}    # 项目发出去的发布物（不变量 23）
         self.im_channels: dict[str, ImChannel] = {}  # IM 机器人（个人的与部署方的）
         self.im_bindings: dict[str, ImBinding] = {}  # 人在 IM 机器人上的身份
@@ -478,6 +480,7 @@ class Store:
             "drafts": [d.to_dict() for d in self.drafts.values()],
             "held": [h.to_dict() for h in self.held.values()],
             "schedules": [x.to_dict() for x in self.schedules.values()],
+            "routine_runs": [x.to_dict() for x in self.routine_runs.values()],
             "releases": [r.to_dict() for r in self.releases.values()],
             "im_channels": [x.to_dict() for x in self.im_channels.values()],
             "im_bindings": [x.to_dict() for x in self.im_bindings.values()],
@@ -485,6 +488,32 @@ class Store:
             **({"sandbox_orphans": dict(self.sandbox_orphans)} if self.sandbox_orphans else {}),
             **({"attachment_refs": self.attachment_refs} if self.attachment_refs else {}),
         }
+
+    # ---- 定时任务的执行记录：按定时 id 索引 ----
+    def add_run(self, run: RoutineRun) -> None:
+        self.routine_runs[run.id] = run
+        self._runs_by.setdefault(run.routine_id, []).append(run.id)
+
+    def runs_of(self, routine_id: str) -> list[RoutineRun]:
+        """一个定时的执行记录，按本该到点的时间从早到晚。"""
+        runs = [r for i in self._runs_by.get(routine_id, ()) if (r := self.routine_runs.get(i)) is not None]
+        return sorted(runs, key=lambda r: r.scheduled_for)
+
+    def drop_runs(self, routine_id: str, keep: int = 0) -> None:
+        """删掉一个定时的执行记录，只留最近 keep 条。"""
+        runs = self.runs_of(routine_id)
+        gone = runs[:len(runs) - keep] if keep else runs
+        for r in gone:
+            self.routine_runs.pop(r.id, None)
+        left = [r.id for r in runs[len(gone):]]
+        if left:
+            self._runs_by[routine_id] = left
+        else:
+            self._runs_by.pop(routine_id, None)
+
+    def drop_runs_with_prefix(self, prefix: str) -> None:
+        for rid in [k for k in self._runs_by if k.startswith(prefix)]:
+            self.drop_runs(rid)
 
     def save(self) -> None:
         t0 = time.perf_counter()
@@ -620,8 +649,18 @@ class Store:
             self.drafts[d["id"]] = Draft(**_known(Draft, d))
         for h in raw.get("held", []):
             self.held[h["id"]] = Held(**_known(Held, h))
+        loaded_at = time.time()
         for x in raw.get("schedules", []):
+            if x.get("cron") and x.get("last_due") is None:
+                # R1 之前的数据没有 last_due：从上次触发的那一分钟（last_minute / last_fired）算起；都没有就从现在算起，
+                # 不把升级前的到点当成停机错过（docs/scheduled-tasks.md 第 11 节）
+                last = x.get("last_minute")
+                x = {**x, "last_due": float(last * 60) if isinstance(last, int)
+                     else float(int((x.get("last_fired") or loaded_at) // 60) * 60)}
             self.schedules[x["id"]] = Schedule(**_known(Schedule, x))
+        self.routine_runs, self._runs_by = {}, {}
+        for x in sorted(raw.get("routine_runs", []), key=lambda x: x.get("scheduled_for") or 0):  # 旧数据没有：缺省为空
+            self.add_run(RoutineRun(**_known(RoutineRun, x)))
         for r in raw.get("releases", []):  # 旧数据没有：缺省为空
             self.releases[r["id"]] = Release(**_known(Release, r))
         for x in raw.get("im_channels", []):  # 旧数据没有：缺省为空
@@ -851,6 +890,7 @@ ENTITY_KINDS: list[tuple[str, str, Any]] = [
     ("drafts", "drafts", lambda x: x.to_dict()),
     ("held", "held", lambda x: x.to_dict()),
     ("schedules", "schedules", lambda x: x.to_dict()),
+    ("routine_runs", "routine_runs", lambda x: x.to_dict()),
     ("releases", "releases", lambda x: x.to_dict()),
     ("im_channels", "im_channels", lambda x: x.to_dict()),
     ("im_bindings", "im_bindings", lambda x: x.to_dict()),

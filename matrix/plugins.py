@@ -796,8 +796,9 @@ def render_text(template: str, values: dict[str, Any], limit: int = 200) -> str:
 
 
 # ================= 定时 =================
-def parse_cron(expr: str) -> tuple[set[int], ...]:
-    """五段 cron（分 时 日 月 周，本地时间）：支持 * 、数字、a-b、a,b、*/n、a-b/n。周日是 0 或 7。"""
+def parse_cron(expr: str, min_gap: bool = True) -> tuple[set[int], ...]:
+    """五段 cron（分 时 日 月 周，本地时间）：支持 * 、数字、a-b、a,b、*/n、a-b/n。周日是 0 或 7。
+    min_gap：插件的定时触发最小间隔 10 分钟（分钟这一段最多 6 个值）；人建的定时任务不限（最低 1 分钟）。"""
     parts = expr.split()
     if len(parts) != 5:
         raise PluginError(f"cron 要有五段（分 时 日 月 周）：{expr!r}")
@@ -823,13 +824,18 @@ def parse_cron(expr: str) -> tuple[set[int], ...]:
         out.append(vals)
     if 7 in out[4]:
         out[4].add(0)
-    if len(out[0]) > 6:
+    if min_gap and len(out[0]) > 6:
         raise PluginError("定时最小间隔 10 分钟：分钟这一段最多 6 个值")
     return tuple(out)
 
 
 def cron_due(expr: str, t: time.struct_time) -> bool:
-    m, h, dom, mon, dow = parse_cron(expr)
+    return cron_match(parse_cron(expr), t)
+
+
+def cron_match(parsed: tuple[set[int], ...], t: time.struct_time) -> bool:
+    """解析过的 cron 在这个时刻（墙上时间）到不到点。"""
+    m, h, dom, mon, dow = parsed
     wd = (t.tm_wday + 1) % 7  # struct_time 周一是 0；cron 周日是 0
     day_ok = (t.tm_mday in dom or wd in dow) if (len(dom) < 31 and len(dow) < 8) else (t.tm_mday in dom and wd in dow)
     return t.tm_min in m and t.tm_hour in h and t.tm_mon in mon and day_ok
