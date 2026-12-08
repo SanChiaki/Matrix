@@ -3973,6 +3973,18 @@ const inputTs = (v, tz) => {
 };
 const sameMinute = (a, b) => a != null && b != null && Math.floor(a / 60) === Math.floor(b / 60);
 
+// 时区的候选：这个定时现在的、你的、这台电脑的放最前（同一个只列一次，标出是谁的），其余是浏览器认得的全部 IANA 时区。
+// 输入框可以自由填，服务器认得的 IANA 名都行（后端带 tzdata）。
+const tzOptions = (current, browserTz) => {
+  const tags = new Map();
+  const tag = (z, t) => { if (z) tags.set(z, [...(tags.get(z) || []), t]); };
+  tag(current, "现在用的"); tag(S.me?.tz, "你的时区"); tag(browserTz, "这台电脑的时区");
+  let all = [];
+  try { all = Intl.supportedValuesOf("timeZone"); } catch { /* 老浏览器：只给常用的 */ }
+  const zones = [...new Set([...tags.keys(), "Asia/Shanghai", "UTC", ...all])];
+  return zones.map((z) => `<option value="${esc(z)}"${tags.has(z) ? ` label="${esc(tags.get(z).join("、"))}"` : ""}>`).join("");
+};
+
 // 新建 / 修改定时任务的表单（docs/scheduled-tasks.md 9.1）：“定时任务”页、助理与定时、项目页都用这一个。
 // preset：新建时预先填好的（scope、project_id、agent_id、title、instruction、cron）
 const editSchedule = (x) => editRoutine(x, { scope: "personal" });
@@ -4011,10 +4023,13 @@ async function editRoutine(x, preset = {}) {
       <input name="sched_minute" type="number" min="0" max="59" value="${esc(init.minute || "0")}" aria-label="第几分" data-for="hourly">
       <input name="sched_every" type="number" min="1" max="1440" value="${esc(init.every || "30")}" aria-label="每隔几分钟" data-for="minutes">
       <input name="sched_at" type="datetime-local" value="${x?.at ? localInput(x.at, x.tz) : ""}" aria-label="到点时间（按下面的时区）" data-for="once">
-      <input name="sched_cron" value="${esc(init.cron || "")}" placeholder="分 时 日 月 周" aria-label="cron" data-for="cron">
-    </div></div>
+      <input name="sched_cron" value="${esc(init.cron || "")}" placeholder="分 时 日 月 周" aria-label="cron" aria-describedby="se-cron-help" data-for="cron">
+    </div><p id="se-cron-help" class="muted small" data-for="cron">五段，空格隔开：分（0–59）时（0–23）日（1–31）月（1–12）周（0–6，周日是 0 或 7），按下面的时区。
+      每段写 <code>*</code>（每个）、数字、<code>1-5</code>（范围）、<code>1,15</code>（几个）、<code>*/10</code>（每隔 10）。
+      例：<code>0 9 * * 1-5</code> 工作日 9:00；<code>*/15 9-18 * * *</code> 每天 9:00 到 18:45 每 15 分钟；<code>0 8 1 * *</code> 每月 1 号 8:00。
+      日和周都写了具体值时，满足其一就到点。最快每分钟一次。</p></div>
     <div class="field"><label for="se-tz">时区</label><input id="se-tz" name="sched_tz" list="se-tzs" value="${esc(x ? x.tz : S.me?.tz || browserTz)}" placeholder="空 = 服务器时间">
-      <datalist id="se-tzs">${[browserTz, "Asia/Shanghai", "UTC", "America/New_York", "Europe/London"].filter(Boolean).map((z) => `<option value="${esc(z)}">`).join("")}</datalist></div>
+      <datalist id="se-tzs">${tzOptions(x?.tz, browserTz)}</datalist></div>
     <p class="muted small sched-preview" aria-live="polite"></p>
     <div class="field"><label for="se-end">结束时间（可空，按上面的时区）</label><input id="se-end" name="sched_end" type="datetime-local" value="${x?.end_at ? localInput(x.end_at, x.tz) : ""}"></div>
     <div class="field" data-scope="personal"><label for="se-agent">叫谁做</label><select id="se-agent" name="sched_agent">${mine.map((a) => opt(a.id, a.id === S.me?.assistant_id ? `${a.name}（你的助理）` : a.name,
