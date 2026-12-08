@@ -31,7 +31,7 @@ from typing import Any
 from .. import workdir as wd
 from ..checkpoints import CHECKPOINT_LIMIT, MANIFEST_MAX, SHA_RE, manifest_id, pack_session, unpack_session
 from ..device import BLOB_PUT, FEATURE_MATERIALS_CACHE, FEATURE_SANDBOX, DeviceError
-from ..homedir import fingerprint
+from ..homedir import fingerprint, same
 from ..models import AGENT_HOME
 from ..runtime import dsh_session_files
 from .bridge import LocalBridge
@@ -138,7 +138,7 @@ class SandboxConnector(Connector):
                 after = fingerprint(d)   # 不跟随符号链接
                 written = []
                 for rel, fp in sorted(after.items()):
-                    if before.get(rel) == fp:
+                    if same(before.get(rel), fp, d / rel):
                         continue
                     p = d / rel
                     if p.stat().st_size > HOME_FILE_MAX:

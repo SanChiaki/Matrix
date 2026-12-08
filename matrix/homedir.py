@@ -6,19 +6,30 @@
 
 云侧可以只挂一部分（`hide`，按来源场合决定，见 flow.py）：没挂的文件这次运行看不到，写回时同名的一律另存为冲突副本，
 不会覆盖；`frozen` 前缀下的改动不写回（有别人的场合里技能只读）。
+
+改没改先看（大小，修改时间）。修改时间的精度有限（Windows、FAT 粗到毫秒甚至 2 秒）：拍快照时刚改过的文件，
+同一个时刻里再改一次、大小又没变，单看这两项就漏了。所以快照时修改时间还很新（`RACY_S` 以内）的文件另记内容的 sha，
+比对时大小、时间都一样就再比内容（参照 git 的 racy clean）。
 """
 
 from __future__ import annotations
 
+import hashlib
 import shutil
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 
+RACY_S = 3   # 修改时间离拍快照不到这么久的文件另记内容 sha
+
+Fp = tuple[int, int, str]   # （大小，修改时间 ns，sha：只有拍快照时刚改过的才有）
+
+
 @dataclass
 class HomeMount:
-    base: dict[str, tuple[int, int]]   # 挂载时拷进工作目录的版本
-    home: dict[str, tuple[int, int]]   # 挂载时 home 里的版本（写回时据此判断期间有没有别的运行改过）
+    base: dict[str, Fp]   # 挂载时拷进工作目录的版本
+    home: dict[str, Fp]   # 挂载时 home 里的版本（写回时据此判断期间有没有别的运行改过）
     hidden: frozenset[str] = frozenset()  # 这次没挂的文件
 
 
@@ -29,13 +40,38 @@ class SyncResult:
     conflicts: list[str] = field(default_factory=list)  # 其中的冲突副本
 
 
-def fingerprint(root: Path) -> dict[str, tuple[int, int]]:
+def _sha(p: Path) -> str:
+    h = hashlib.sha256()
+    with p.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fingerprint(root: Path, content: bool = True) -> dict[str, Fp]:
+    """root 下每个文件（不跟随符号链接）的（大小，修改时间，sha）。content=False 只要文件名时不算 sha。"""
     out = {}
+    racy = time.time_ns() - RACY_S * 1_000_000_000
     for p in root.rglob("*"):
         if p.is_file() and not p.is_symlink():
             st = p.stat()
-            out[p.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns)
+            sha = _sha(p) if content and st.st_mtime_ns >= racy else ""
+            out[p.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns, sha)
     return out
+
+
+def same(a: Fp | None, b: Fp | None, path: Path) -> bool:
+    """两次快照里同一个文件是不是没变；path 是 b 那一份现在的位置（要再比内容时读它）。"""
+    if a is None or b is None:
+        return a is b
+    if a[:2] != b[:2]:
+        return False
+    if not a[2]:   # 那时修改时间已经不新：大小、时间都没变就是没改
+        return True
+    try:
+        return a[2] == (b[2] or _sha(path))
+    except OSError:
+        return False
 
 
 def safe_tag(key: str) -> str:
@@ -60,11 +96,11 @@ def sync_back(home: Path, dest: Path, before: HomeMount, ctx_id: str = "",
         return out
     after, now = fingerprint(dest), fingerprint(home)
     for rel, fp in after.items():
-        if before.base.get(rel) == fp or rel.startswith(frozen):
+        if same(before.base.get(rel), fp, dest / rel) or rel.startswith(frozen):
             continue  # 这次运行没改，或者这里只读
         target = rel
         # 别的运行在这期间也改过（或删过 / 新建过），或者这次根本没挂这个文件：另存，不覆盖
-        if now.get(rel) != before.home.get(rel) or rel in before.hidden:
+        if not same(before.home.get(rel), now.get(rel), home / rel) or rel in before.hidden:
             p = Path(rel)
             target = p.with_name(f"{p.stem}.conflict-{safe_tag(ctx_id)[-24:]}{p.suffix}").as_posix()
             out.conflicts.append(target)
@@ -74,7 +110,7 @@ def sync_back(home: Path, dest: Path, before: HomeMount, ctx_id: str = "",
     for rel in before.base.keys() - after.keys():
         if rel.startswith(frozen):
             continue
-        if now.get(rel) == before.home.get(rel):  # 别人没动过才删
+        if same(before.home.get(rel), now.get(rel), home / rel):  # 别人没动过才删
             (home / rel).unlink(missing_ok=True)
             out.deleted.append(rel)
     shutil.rmtree(dest, ignore_errors=True)

@@ -8061,7 +8061,7 @@ class Network:
         out: list[Material] = []
         if ctx.home_stage is not None:
             home = ctx.home_stage / HOME_DIR
-            out += [material_file(f"{HOME_DIR}/{rel}", home / rel) for rel in sorted(homedir.fingerprint(home))]
+            out += [material_file(f"{HOME_DIR}/{rel}", home / rel) for rel in sorted(homedir.fingerprint(home, content=False))]
         with self._lock:
             if ctx.kind == "task" and (t := self.store.tasks.get(ctx.id)) is not None:
                 out.append(material_bytes("DELEGATION.json", json.dumps({
@@ -8557,7 +8557,7 @@ class Network:
         """云侧这一轮私有目录挂哪些：返回（没挂的，挂了但写的时候有别人在场的），没挂的记进 ctx.hidden。"""
         home = self.agent_home(agent.id)
         with self._home_lock(agent.id):
-            files = sorted(homedir.fingerprint(home)) if home.is_dir() else []
+            files = sorted(homedir.fingerprint(home, content=False)) if home.is_dir() else []
             labels = flow.load(self._flow_path(agent.id))
         with self._lock:
             reach, present, granted = self._reach(ctx, agent), self._present(agent), self._granted(ctx.project_id, agent.id)
