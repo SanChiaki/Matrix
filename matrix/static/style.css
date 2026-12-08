@@ -1131,6 +1131,10 @@ dialog.preview.sched-dlg .preview-card { width: auto; overflow-y: auto; }
 .routine-row .n { font-weight: 500; }
 .routine-row .s { color: var(--muted); font-size: var(--fs-sm); }
 .routine-where { justify-self: end; }
+/* 执行 Agent、推送给：两栏分开写，标签浅一点，中间留宽 */
+.routine-meta { display: flex; flex-wrap: wrap; gap: 4px 28px; }
+.routine-meta .k { color: var(--muted); }
+.routine-meta .v { color: var(--text-2); }
 .routine-head { margin-bottom: 16px; }   /* 项目页标签里：按钮和下面的列表隔开 */
 .routine-ops { display: flex; align-items: center; gap: 8px; justify-self: end; flex-wrap: wrap; }
 .routine-ops .icon svg { width: 14px; height: 14px; }

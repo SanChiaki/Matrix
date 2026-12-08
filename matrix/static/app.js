@@ -4280,7 +4280,7 @@ function routineRowHtml(x, inProject = false) {  // inProject：在项目页里�
       <button type="button" class="routine-main" data-ropen="${esc(x.id)}" aria-label="查看定时 ${esc(x.title)}">
         <span class="n">${x.scope === "project" ? "" : "⏰ "}${esc(x.title)}${inProject ? "" : ` <span class="vis-tag ${x.scope === "project" ? "shared" : ""}">${x.scope === "project" ? esc(x.project_name || "项目") : "个人"}</span>`}${x.wake ? ' <span class="vis-tag">叫醒</span>' : ""}</span>
         <span class="s">${esc(x.when)} · ${routineState(x)}</span>
-        <span class="s">执行 Agent：${routineWho(x)} · 推送给：${routineTo(x)}</span></button>
+        <span class="s routine-meta"><span><span class="k">执行 Agent：</span><span class="v">${routineWho(x)}</span></span><span><span class="k">推送给：</span><span class="v">${routineTo(x)}</span></span></span></button>
       <span class="s routine-where">${x.conversation?.missing ? "" : "运行在 "}${routineWhere(x, true)}</span>
       <span class="routine-ops">
         ${!x.enabled && !x.wake && ROUTINE_FIX[x.paused_reason] && x.can_manage ? `<button type="button" class="ghost sm" data-redit="${esc(x.id)}">${ROUTINE_FIX[x.paused_reason]}</button>` : ""}
