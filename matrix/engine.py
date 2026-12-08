@@ -5239,23 +5239,24 @@ class Network:
         return f"已新建定时 {text}。到点时网络会让执行者在推送会话里跑一轮。", False
 
     def _tool_routine_line(self, s: Schedule, viewer: str) -> str:
-        """调用方持有锁。一个定时给 Agent 看的一行：id、名字、时间、下次到点、执行者、推送人、推送会话、状态。"""
+        """调用方持有锁。一个定时给 Agent 看的一行：id、名字、时间、下次到点、执行者、推送人、运行在哪个会话、状态。"""
         nxt = self.next_run(s)
         when = f"{_when_text(s)}" + (f"，下次 {rt.wall(nxt, s.tz):%m-%d %H:%M}" if nxt else "")
         state = "启用" if s.enabled else f"已停用{f'（{s.paused_reason}）' if s.paused_reason not in ('', 'user') else ''}"
         if s.scope != "project":
             conv = self._schedule_target(s)
-            where = f"推送会话「{conv.title}」" if conv is not None and not conv.primary else "推送会话是私聊主会话"
-            return (f"{s.id}「{s.title}」：{when}，{state}（唤醒 {self._name(s.agent_id)}，"
+            where = f"运行在「{conv.title}」会话" if conv is not None and not conv.primary else "运行在私聊主会话"
+            return (f"{s.id}「{s.title}」：{when}，{state}（执行 Agent {self._name(s.agent_id)}，"
                     f"{'叫醒自己，' if s.wake else ''}{where}）")
         g = self.store.projects.get(s.project_id)
         role = (g.roles.get(s.role) if g is not None and s.role else None) or {}
-        who = self._name(s.agent_id) if s.agent_id else f"角色「{role.get('name', s.role)}」"
+        who = f"执行 Agent {self._name(s.agent_id)}" if s.agent_id else f"执行角色「{role.get('name', s.role)}」"
         rec = "全体参与者" if s.recipients is None else "、".join(self._email(u) for u in self._routine_viewers(s))
         conv = self._routine_target(s)
-        where = "群聊" if conv is not None and conv.kind == "project" else f"「{conv.title}」" if conv is not None else "（不在了）"
-        return (f"{s.id}「{s.title}」：{when}，{state}（项目「{g.name if g else ''}」，执行 {who}，推送给 {rec}，"
-                f"推送会话 {where}）")
+        where = ("运行在项目群聊" if conv is not None and conv.kind == "project" else f"运行在「{conv.title}」会话" if conv is not None
+                 else "推送会话不在了")
+        # 用词和“定时任务”页一致：执行 Agent / 执行角色、推送给、运行在 … 会话
+        return f"{s.id}「{s.title}」：{when}，{state}（项目「{g.name if g else ''}」，{who}，推送给 {rec}，{where}）"
 
     def _tool_list_schedules(self, ctx: ExecContext, args: dict[str, Any]) -> tuple[str, bool]:
         with self._lock:

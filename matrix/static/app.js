@@ -3887,8 +3887,7 @@ function schedulesHtml() {
       <span class="s">${esc(state)}${last}${x.error ? ` · ${esc(x.error)}` : ""}</span></span>
       <label class="switch"><input type="checkbox" data-sched="${esc(x.id)}" ${x.enabled ? "checked" : ""}> 启用</label>
       ${x.wake ? "" : `<button type="button" class="ghost icon sm" data-sched-edit="${esc(x.id)}" aria-label="修改定时 ${esc(x.title)}" title="修改">${ICON.edit}</button>`}
-      <button type="button" class="ghost icon sm rm" data-sched-del="${esc(x.id)}" aria-label="删除定时 ${esc(x.title)}" title="删除">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 8h8"/></svg></button></li>`;
+      <button type="button" class="ghost icon sm del" data-sched-del="${esc(x.id)}" aria-label="删除定时 ${esc(x.title)}" title="删除">${ICON.trash}</button></li>`;
   }).join("") || '<li class="empty">还没有定时</li>';
 }
 
@@ -3993,7 +3992,7 @@ function cronBuilderHtml(cron) {
       <span data-m="list">${list}</span></div>`;
   }).join("");
   return `<div class="cron-builder" data-for="cron">${rows}
-    <p class="muted small">日期和星期都限定了时，满足其中一个就到点。</p></div>`;
+    <p class="muted small">日期和星期都限定了时，满足其中一个就执行。</p></div>`;
 }
 function syncCronBuilder(f) {
   f.querySelectorAll(".cron-row").forEach((row) => {
@@ -4235,21 +4234,24 @@ function routineWho(x) {
   if (x.scope !== "project") return esc(x.agent_name || "");
   if (x.agent_id) return esc(x.agent_name || aname(x.agent_id));
   const n = (x.executors || []).filter((e) => e.participating).length;
-  return `角色「${esc(x.role_name || x.role)}」· ${n} 个`;
+  return `「${esc(x.role_name || x.role)}」（${n} 个 Agent）`;
 }
+// 执行的是一个 Agent 还是一个角色（项目定时可以交给角色，每次叫这个角色的几个成员）
+const routineWhoLabel = (x) => (x.scope === "project" && !x.agent_id ? "执行角色" : "执行 Agent");
 function routineTo(x) {
   if (x.scope !== "project") return "你";
   return x.recipients_view === "all" ? "全体参与者" : (x.recipients_view || []).map((e) => esc(e === S.me?.email ? "你" : e)).join("、");
 }
-function routineWhere(x) {
+function routineWhere(x, row = false) {  // row：列表行里写成“运行在 … 会话”
   const c = x.conversation || {};
   if (c.missing) return '<span class="warn">推送会话不在了</span>';
+  const s = row ? " 会话" : "";
   if (x.scope !== "project") {
-    const t = c.primary || !x.conversation_id ? "私聊主会话" : `「${esc(c.title)}」`;
-    return c.primary || !x.conversation_id ? `<a href="#dm-${esc(x.agent_id)}">${t}</a>` : `<a href="#${esc(c.id)}">${t}</a>`;
+    const t = c.primary || !x.conversation_id ? (row ? "私聊" : "私聊主会话") : `「${esc(c.title)}」`;
+    return c.primary || !x.conversation_id ? `<a href="#dm-${esc(x.agent_id)}">${t}</a>${s}` : `<a href="#${esc(c.id)}">${t}</a>${s}`;
   }
   const t = c.kind === "project" ? "项目群聊" : `「${esc(c.title)}」`;
-  return c.can_open ? `<a href="#${esc(c.id)}">${t}</a>` : `${t}（只有推送人看得到）`;
+  return c.can_open ? `<a href="#${esc(c.id)}">${t}</a>${s}` : `${t}${s}（只有推送人看得到）`;
 }
 function routineState(x) {
   if (x.enabled) return x.next_run_at ? `下次 ${schedTime(x.next_run_at, viewerTz())}` : "启用";
@@ -4279,16 +4281,15 @@ function routineRowHtml(x, inProject = false) {  // inProject：在项目页里�
   return `<li class="routine-row${x.id === S.routineSel ? " sel" : ""}" data-rid="${esc(x.id)}">
       <button type="button" class="routine-main" data-ropen="${esc(x.id)}" aria-label="查看定时 ${esc(x.title)}">
         <span class="n">${x.scope === "project" ? "" : "⏰ "}${esc(x.title)}${inProject ? "" : ` <span class="vis-tag ${x.scope === "project" ? "shared" : ""}">${x.scope === "project" ? esc(x.project_name || "项目") : "个人"}</span>`}${x.wake ? ' <span class="vis-tag">叫醒</span>' : ""}</span>
-        <span class="s">${esc(x.when)} · ${routineState(x)}</span>
-        <span class="s">执行：${routineWho(x)} · 推送给 ${routineTo(x)}</span></button>
-      <span class="s routine-where">结果在 ${routineWhere(x)}</span>
+        <span class="s routine-meta"><span class="v">${esc(x.when)}</span><span>${routineState(x)}</span></span>
+        <span class="s routine-meta"><span><span class="k">${routineWhoLabel(x)}：</span><span class="v">${routineWho(x)}</span></span><span><span class="k">推送给：</span><span class="v">${routineTo(x)}</span></span></span></button>
+      <span class="s routine-where">${x.conversation?.missing ? "" : "运行在 "}${routineWhere(x, true)}</span>
       <span class="routine-ops">
         ${!x.enabled && !x.wake && ROUTINE_FIX[x.paused_reason] && x.can_manage ? `<button type="button" class="ghost sm" data-redit="${esc(x.id)}">${ROUTINE_FIX[x.paused_reason]}</button>` : ""}
         ${x.can_manage ? `<label class="switch"><input type="checkbox" data-rtoggle="${esc(x.id)}" ${x.enabled ? "checked" : ""}> 启用</label>
         ${x.wake ? "" : `<button type="button" class="ghost sm" data-rrun="${esc(x.id)}">现在跑一次</button>
         <button type="button" class="ghost icon sm" data-redit="${esc(x.id)}" aria-label="修改定时 ${esc(x.title)}" title="修改">${ICON.edit}</button>`}
-        <button type="button" class="ghost icon sm rm" data-rdel="${esc(x.id)}" aria-label="删除定时 ${esc(x.title)}" title="删除">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 8h8"/></svg></button>` : ""}
+        <button type="button" class="ghost icon sm del" data-rdel="${esc(x.id)}" aria-label="删除定时 ${esc(x.title)}" title="删除">${ICON.trash}</button>` : ""}
       </span></li>`;
 }
 
@@ -4319,9 +4320,9 @@ async function renderRoutineDetail() {
     <dl><dt>指令</dt><dd class="pre">${esc(x.instruction)}</dd>
       <dt>时间</dt><dd>${esc(x.when)}${x.end_at ? ` · 到 ${schedTime(x.end_at, viewerTz())} 结束` : ""}${x.next_run_at ? ` · 下次 ${schedTime(x.next_run_at, viewerTz())}` : ""}</dd>
       <dt>状态</dt><dd>${x.enabled ? "启用" : routineState(x)}${x.error ? ` · ${esc(x.error)}` : ""}${x.failures ? ` · 连续失败 ${x.failures} 次` : ""}</dd>
-      <dt>执行</dt><dd>${routineWho(x)}</dd>${exec}
+      <dt>${routineWhoLabel(x)}</dt><dd>${routineWho(x)}</dd>${exec}
       <dt>推送给</dt><dd>${routineTo(x)}</dd>
-      <dt>结果在</dt><dd>${routineWhere(x)}</dd>
+      <dt>运行在</dt><dd>${routineWhere(x)}</dd>
       <dt>改动</dt><dd>第 ${x.revision} 版</dd></dl>
     <p class="error" role="alert"></p>
     ${x.can_manage ? `<div class="actions">${x.wake ? "" : `<button type="button" data-redit="${esc(x.id)}">修改</button>
@@ -4399,7 +4400,7 @@ function renderProjectRoutinesTab(box, d, st) {
   const body = !st.routines ? '<li class="empty">加载中…</li>' : st.routines.error ? `<li class="empty">${esc(st.routines.error)}</li>`
     : list.length ? list.map((x) => routineRowHtml(x, true)).join("")
     : `<li class="routine-empty"><p>这个项目还没有定时任务</p><div class="actions"><button type="button" class="ghost" data-rex="1">每周一出周报</button></div></li>`;
-  setHtml(box, `<div class="view-head"><div></div><div class="actions"><a class="button ghost" href="#routines-${esc(d.id)}">在“定时任务”页里看</a>
+  setHtml(box, `<div class="view-head routine-head"><div></div><div class="actions"><a class="button ghost" href="#routines" data-rall>查看我的所有定时任务</a>
       <button type="button" data-rnew>新建定时任务</button></div></div>
     <ul class="routine-list">${body}</ul>`);
   if (box.dataset.bound) return;
@@ -4407,6 +4408,7 @@ function renderProjectRoutinesTab(box, d, st) {
   const find = (id) => (Array.isArray(st.routines) ? st.routines : []).find((x) => x.id === id);
   const reload = () => loadProjectRoutines(st);
   box.addEventListener("click", async (e) => {
+    if (e.target.closest("a[data-rall]")) { S.routineFilter = { filter: "", project: "" }; S.routines = null; return; }  // 全部：之前选的筛选也清掉
     const t = e.target.closest("button");
     if (!t) return;
     if (t.dataset.rnew !== undefined) { editRoutine(null, { scope: "project", project_id: d.id }); return; }
@@ -4431,8 +4433,8 @@ function routineMsg(m, c) {
     : m.mentions.map((x) => `@${esc(aname(x) || "?")}`).join(" ");
   const to = r.recipients === "all" ? "全体" : (r.recipients || []).map((u) => esc(proj(c.project_id)?.participant_emails?.[u] || "参与者")).join("、");
   const target = S.snap.conversations.find((x) => x.id === r.conversation_id);
-  const where = r.conversation_id === c.id ? "" : target ? ` · 结果在<a href="#${esc(target.id)}">「${esc(target.title)}」</a>`
-    : " · 结果在推送会话（只有推送人看得到）";
+  const where = r.conversation_id === c.id ? "" : target ? ` · 运行在<a href="#${esc(target.id)}">「${esc(target.title)}」</a>会话`
+    : " · 运行在推送会话（只有推送人看得到）";
   const results = Object.entries(r.results || {}).map(([aid, st]) =>
     `<span class="tag">${esc(m.mentions.length > 1 ? `${aname(aid) || "?"}：` : "")}${esc(ROUTINE_RESULT[st] || st)}</span>`).join("");
   // 指令原文存在 routine.instruction 里；旧数据去掉开头的 @名字（整段去掉：名字里可以有空格）
@@ -4442,7 +4444,7 @@ function routineMsg(m, c) {
     for (const x of m.mentions) { const tag = `@${aname(x)}`; if (text.startsWith(tag)) text = text.slice(tag.length).trimStart(); }
   }
   const body = esc(text);
-  const line = `⏰ 定时任务「${esc(r.title || "")}」${who} · 推送给 ${to}${where} ${results}`;
+  const line = `⏰ 定时任务「${esc(r.title || "")}」${who} · 推送给：${to}${where} ${results}`;
   return c.kind === "project"
     ? `<li class="msg event routine"><details><summary>${line}</summary><div class="body">${body}</div></details><span class="muted">${time(m.ts)}</span></li>`
     : `<li class="msg event routine"><div class="content"><div>${line}</div><div class="body">${body}</div></div><span class="muted">${time(m.ts)}</span></li>`;

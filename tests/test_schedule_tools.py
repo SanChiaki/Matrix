@@ -79,6 +79,8 @@ def test_agent_builds_a_project_routine_for_whoever_asked(tmp_path: Path):
     assert s.owner_id == bob and s.created_by == w.id and s.role == "dev" and s.recipients == [alice, bob]
     assert s.id in bot.results[-1] and "推送给 alice@x.io、bob@x.io" in bot.results[-1]
     conv = net.store.conversations[s.conversation_id]
+    # 用词和“定时任务”页一致：执行角色、运行在 … 会话
+    assert "执行角色「研发」" in bot.results[-1] and f"运行在「{conv.title}」会话" in bot.results[-1], bot.results[-1]
     assert conv.kind == "routine" and not net.can_see_conv(conv, carol)
     assert any(m.role == "event" and "bob@x.io 让 W 新建了定时任务「周报」" in m.text for m in chat.messages)
     assert net.routine(s.id, bob)["by"] == "W 按 bob@x.io 的话建的"
