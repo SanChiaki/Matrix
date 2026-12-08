@@ -31,7 +31,7 @@ from typing import Any
 from .. import workdir as wd
 from ..checkpoints import CHECKPOINT_LIMIT, MANIFEST_MAX, SHA_RE, manifest_id, pack_session, unpack_session
 from ..device import BLOB_PUT, FEATURE_MATERIALS_CACHE, FEATURE_SANDBOX, DeviceError
-from ..homedir import fingerprint
+from ..homedir import fingerprint, same, settle
 from ..models import AGENT_HOME
 from ..runtime import dsh_session_files
 from .bridge import LocalBridge
@@ -126,6 +126,7 @@ class SandboxConnector(Connector):
         if run.home in NET_HOME:
             d = spec.workdir / AGENT_HOME
             d.mkdir(parents=True, exist_ok=True)
+            settle(d)   # 材料是刚从缓存拷出来的：修改时间拨回去，拍快照不用逐个算 sha
             return fingerprint(d)   # 材料已经放好：记下这一刻的样子，轮次结束比对
         return super()._mount_home(run, spec)
 
@@ -138,7 +139,7 @@ class SandboxConnector(Connector):
                 after = fingerprint(d)   # 不跟随符号链接
                 written = []
                 for rel, fp in sorted(after.items()):
-                    if before.get(rel) == fp:
+                    if same(before.get(rel), fp, d / rel):
                         continue
                     p = d / rel
                     if p.stat().st_size > HOME_FILE_MAX:

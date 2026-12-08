@@ -615,6 +615,7 @@ function onEvent(ev) {
     if (ev.type === "schedule.updated") loadSchedules();
     if (S.view === "routines") { S.routineRuns = null; loadRoutines(); } else S.routines = null;
     if (d.count_changed && d.project_id) refreshRoutineCount(d.project_id);  // 只有建、删会改个数
+    if (S.view === "projects" && S.assets?.tab === "routines" && (!d.project_id || d.project_id === S.assets.pid)) loadProjectRoutines(S.assets);
     return;
   }
   if (ev.type === "im.updated") { loadIm(); return; }
@@ -1362,12 +1363,12 @@ async function renderProjectPage(force = false) {
   const asks = d.suggestions.filter((x) => x.status === "pending" && x.kind !== "skill").length;
   const n = { brief: asks || null, files: d.files.length + d.refs.length, skills: (d.skill_list || []).length,
     connectors: d.connector_panel.services.length, plugins: plugins.length,
-    releases: (d.release_list || []).filter((r) => r.status === "active").length };
+    releases: (d.release_list || []).filter((r) => r.status === "active").length, routines: g.routine_count || 0 };
   const sig = JSON.stringify(st.tab === "chat" ? [g.name, g.description, g.shared, st.tab, n, plugins.map((p) => [p.name, p.tabs]), embeds]
     : st.tab.startsWith("plugin:") || st.tab.startsWith("embed:")
     ? [g.name, st.tab, plugins.map((p) => [p.name, p.version, p.tabs, p.page_permissions]), embeds]
     : [d, g.name, g.description, st.tab, st.by, st.asc, st.note, st.dir, st.skill, st.skillNew, S.catalog, S.pluginCatalog, S.pluginSubs, st.hook, st.secret, st.rolesEdit, st.bpDraft, g.roles, g.setup_steps, g.blueprint, st.needKind, st.editNeed,
-       st.relForm, st.relEdit]);
+       st.relForm, st.relEdit, st.tab === "routines" ? st.routines : null, n.routines]);
   if (page.dataset.sig === sig) {  // 页头没变：对话标签照样要确认对话栏挂着、开的是对的对话（可能刚从别的视图回来）
     if (st.tab === "chat") showProjectChat(g, $("#pp-panel", page));
     return;
@@ -1383,7 +1384,7 @@ async function renderProjectPage(force = false) {
       <span class="here">${esc(g.name)}</span>${kindTag(g)}<span class="grow"></span>
       <button type="button" class="ghost sm" id="pp-config">项目配置</button></nav>
     ${g.description ? `<p class="page-desc">${esc(g.description)}</p>` : ""}
-    <div class="page-tabs" role="tablist" aria-label="项目内容">${tab("chat", "对话")}${tab("brief", "说明", n.brief)}${tab("files", "资料", n.files)}${tab("skills", "技能", n.skills)}${tab("connectors", "连接器", n.connectors)}${tab("plugins", "插件", n.plugins)}${tab("releases", "对外", n.releases)}${
+    <div class="page-tabs" role="tablist" aria-label="项目内容">${tab("chat", "对话")}${tab("brief", "说明", n.brief)}${tab("files", "资料", n.files)}${tab("skills", "技能", n.skills)}${tab("connectors", "连接器", n.connectors)}${tab("plugins", "插件", n.plugins)}${tab("releases", "对外", n.releases)}${tab("routines", "定时任务", n.routines)}${
       plugins.flatMap((p) => (p.tabs || []).map((t) => `<button type="button" role="tab" class="plugin-tab" id="pt-plugin-${esc(p.name)}-${esc(t.key)}"
         data-tab="plugin:${esc(p.name)}:${esc(t.key)}" aria-selected="${st.tab === `plugin:${p.name}:${t.key}`}" aria-controls="pp-panel"
         title="插件「${esc(p.title)}」的页面"><span class="plugin-dot" aria-hidden="true"></span>${esc(t.label)}<span class="count" data-badge="${esc(p.name)}:${esc(t.key)}">${esc(S.pluginBadges?.[`${d.id}:${p.name}:${t.key}`] || "")}</span></button>`)).join("")}${
@@ -1395,7 +1396,9 @@ async function renderProjectPage(force = false) {
     if (st.tab === "chat" && b.dataset.tab !== "chat") {  // 离开对话：地址回到项目页，收起成员面板
       S.convId = null; $(".chat-side").classList.remove("open");
     }
-    st.tab = b.dataset.tab; st.note = ""; renderProjectPage(true).then(() => page.querySelector(`[data-tab="${CSS.escape(st.tab)}"]`)?.focus());
+    st.tab = b.dataset.tab; st.note = "";
+    if (st.tab === "routines") st.routines = undefined;  // 每次点进来重新取
+    renderProjectPage(true).then(() => page.querySelector(`[data-tab="${CSS.escape(st.tab)}"]`)?.focus());
   }));
   page.classList.toggle("chat-on", st.tab === "chat");
   if (st.tab === "chat") { S.pluginFrame = null; showProjectChat(g, $("#pp-panel", page)); return; }
@@ -1403,7 +1406,7 @@ async function renderProjectPage(force = false) {
   if (st.tab.startsWith("embed:")) { S.pluginFrame = null; renderEmbedTab($("#pp-panel", page), embeds.find((x) => `embed:${x.ref_id}` === st.tab)); return; }
   S.pluginFrame = null;
   ({ brief: renderBriefTab, files: renderFilesTab, skills: renderSkillsTab, connectors: renderConnectorsTab, plugins: renderPluginsTab,
-     releases: renderReleasesTab }[st.tab]
+     releases: renderReleasesTab, routines: renderProjectRoutinesTab }[st.tab]
     || renderBriefTab)($("#pp-panel", page), d, st);
 }
 
@@ -1799,19 +1802,6 @@ function renderSkillsTab(box, d, st) {
 }
 
 // 定时触发给人看的说法：常见写法换成“每天 / 每周几 / 每月几号 几点”，其余原样显示
-function cronText(expr) {
-  const [mi, h, dom, mon, dow] = String(expr || "").trim().split(/\s+/);
-  const at = /^\d+$/.test(mi) && /^\d+$/.test(h) ? `${h.padStart(2, "0")}:${mi.padStart(2, "0")}` : null;
-  const week = "日一二三四五六日";
-  if (at && mon === "*") {
-    if (dom === "*" && dow === "*") return `每天 ${at}`;
-    if (dom === "*" && /^[0-7](,[0-7])*$/.test(dow)) return `每周${dow.split(",").map((d) => week[+d]).join("、")} ${at}`;
-    if (dom === "*" && dow === "1-5") return `工作日 ${at}`;
-    if (/^\d+$/.test(dom) && dow === "*") return `每月 ${dom} 号 ${at}`;
-  }
-  return `定时「${expr}」`;
-}
-
 // 连接器面板：这个项目用到的外部服务，从四处汇总——资料里的链接（按域名认，或主持人指定）、插件声明的、实际调用过的、
 // 主持人手动添加的。项目不持有任何人的授权：就绪状态按成员给，不给是谁的账号；“你的授权”只有你自己看得到（不变量 19）
 const READY_CN = { ready: ["ok", "能用"], ask: ["warn", "用到时问所有者"], not_enabled: ["", "没开放"], unauthorized: ["bad", "还没连"] };
@@ -1976,7 +1966,7 @@ const triggerWhen = (t, p) => {
   const tb = (p.tables || []).find((x) => x.key === t.table);
   const table = tb?.title || t.table, field = tb?.fields.find((f) => f.key === t.when?.field)?.label || t.when?.field;
   return t.type === "webhook" ? `外部系统调用回调地址${t.table ? `，新增一条「${table}」` : ""}`
-    : t.type === "schedule" ? cronText(t.cron)
+    : t.type === "schedule" ? t.cron_text
     : t.when?.event === "create" ? `「${table}」新增记录` : `「${table}」的${field}变成「${t.when?.equals}」`;
 };
 
@@ -3252,7 +3242,7 @@ function bindProposals(root) {
   });
 }
 
-// 项目页“定时任务（n）”的计数：项目定时建了、删了、改了以后重新数一遍（快照里的数不跟着事件变）
+// 项目页“定时任务”标签上的个数：项目定时建了、删了、改了以后重新数一遍（快照里的数不跟着事件变）
 const routineCountSeq = {};  // 项目 id → 最近一次请求的序号：先发后到的旧结果不盖掉新的
 async function refreshRoutineCount(pid) {
   const seq = (routineCountSeq[pid] = (routineCountSeq[pid] || 0) + 1);
@@ -3261,7 +3251,7 @@ async function refreshRoutineCount(pid) {
     const g = proj(pid);
     if (!g || seq !== routineCountSeq[pid]) return;
     g.routine_count = (list.routines || list || []).length;
-    if (S.conv?.project_id === pid && !$("#members-panel").hidden) renderMembers();
+    if (S.view === "projects" && S.projectSel === pid) renderProjectPage();
   } catch { /* 看不到这个项目了：不管 */ }
 }
 
@@ -3382,7 +3372,6 @@ function renderMembers() {
     ${joint ? `<p class="hint">共享项目：主持人 ${esc(g.host_email || "")}。每个 Agent 只代表它的所有者，委托只给两端的所有者看，运行过程只给 Agent 的所有者看。</p>
       ${host ? "" : '<p><button type="button" class="ghost sm" id="leave-project">退出项目</button></p>'}` : ""}
     <p class="hint">移出项目不会打断它手上已经接下的任务，只是之后不能再被 @、被委托。</p>
-    <p><a href="#routines-${esc(g.id)}">定时任务（${g.routine_count || 0}）</a></p>
     ${workdirsHtml(c)}`)) return;
   bindWorkdirs(box, c);
   const err = (e) => { $(".error", box).textContent = e.message; };
@@ -3920,7 +3909,7 @@ function bindSchedules(box) {
 
 // 定时的时间：表单里的几种常见写法 ↔ 五段 cron
 const SCHED_KINDS = [["daily", "每天"], ["weekdays", "工作日"], ["weekly", "每周"], ["monthly", "每月"], ["hourly", "每小时"],
-  ["minutes", "每隔几分钟"], ["once", "一次"], ["cron", "自定义 cron"]];
+  ["minutes", "每隔几分钟"], ["once", "一次"], ["cron", "自己组合"]];
 function cronFromForm(f) {
   const [h, m] = (f.sched_time.value || "09:00").split(":").map((x) => Number(x));
   switch (f.sched_kind.value) {
@@ -3930,7 +3919,7 @@ function cronFromForm(f) {
     case "monthly": return `${m} ${h} ${f.sched_dom.value || 1} * *`;
     case "hourly": return `${f.sched_minute.value || 0} * * * *`;
     case "minutes": { const n = Math.max(1, Number(f.sched_every.value) || 1); return n === 1 ? "* * * * *" : `*/${n} * * * *`; }
-    case "cron": return f.sched_cron.value.trim();
+    case "cron": return cronFromBuilder(f);
     default: return "";
   }
 }
@@ -3950,6 +3939,90 @@ function formFromCron(cron) {
     if (/^\*\/\d+$/.test(p[0])) return { kind: "minutes", time, every: p[0].slice(2) };
   }
   return { kind: "cron", time, cron };
+}
+// “自己组合”：cron 的五段各一行，每行先选怎么写（文字），再填数字；不让人直接写 * , - / 这些符号
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+// modes：每种写法在这一段里怎么说（下拉里的文字）
+const CRON_FIELDS = [
+  { key: "min", lo: 0, hi: 59, label: "分钟", at: ["第", "分"], unit: "分", stepUnit: "分钟",
+    modes: { every: "每分钟", at: "只在某一分", range: "从…分到…分", step: "每隔几分钟", rstep: "从…分到…分，每隔几分钟", list: "只在这几分" } },
+  { key: "hour", lo: 0, hi: 23, label: "小时", at: ["", "点"], unit: "点", stepUnit: "小时",
+    modes: { every: "每小时", at: "只在某个点", range: "从…点到…点", step: "每隔几小时", rstep: "从…点到…点，每隔几小时", list: "只在这几个点" } },
+  { key: "dom", lo: 1, hi: 31, label: "日期", at: ["", "号"], unit: "号", stepUnit: "天",
+    modes: { every: "每天", at: "只在某一号", range: "从…号到…号", step: "每隔几天", rstep: "从…号到…号，每隔几天", list: "只在这几号" } },
+  { key: "mon", lo: 1, hi: 12, label: "月份", at: ["", "月"], unit: "月", stepUnit: "个月",
+    modes: { every: "每个月", at: "只在某个月", range: "从…月到…月", step: "每隔几个月", rstep: "从…月到…月，每隔几个月", list: "只在这几个月" } },
+  { key: "dow", lo: 0, hi: 6, label: "星期", names: WEEKDAYS,
+    modes: { every: "不限星期", at: "只在某一天", range: "从周…到周…", list: "只在这几天" } },
+];
+const CRON_MODES = ["every", "at", "range", "step", "rstep", "list"];
+function cronPart(tok, fd) {  // 一段 → {mode, a, b, n, list}
+  const v = (x) => { const k = Number(x); return fd.key === "dow" && k === 7 ? 0 : k; };
+  let m;
+  if (tok === "*") return { mode: "every" };
+  if ((m = /^\*\/(\d+)$/.exec(tok))) return { mode: "step", n: +m[1] };
+  if ((m = /^(\d+)-(\d+)\/(\d+)$/.exec(tok))) return { mode: "rstep", a: v(m[1]), b: v(m[2]), n: +m[3] };
+  if ((m = /^(\d+)-(\d+)$/.exec(tok))) return { mode: "range", a: v(m[1]), b: v(m[2]) };
+  if (/^\d+$/.test(tok)) return { mode: "at", a: v(tok) };
+  if (/^\d+(,\d+)+$/.test(tok)) return { mode: "list", list: tok.split(",").map(v) };
+  return null;
+}
+function cronBuilderHtml(cron) {
+  const toks = (cron || "").trim().split(/\s+/);
+  let parts = toks.length === 5 ? CRON_FIELDS.map((fd, i) => cronPart(toks[i], fd)) : null;
+  if (cron && (!parts || parts.some((p) => !p)))  // 组合不出来的旧写法：原样留着，不悄悄改掉
+    return `<div class="cron-builder" data-for="cron"><div class="cron-row"><span class="cron-label">原写法</span>
+      <input name="cron_raw" value="${esc(cron)}" aria-label="原来的时间写法" class="cron-list"></div></div>`;
+  if (!parts || parts.some((p) => !p)) parts = [{ mode: "at", a: 0 }, { mode: "at", a: 9 }, { mode: "every" }, { mode: "every" }, { mode: "range", a: 1, b: 5 }];
+  const sel = (fd, name, val, aria) => fd.names
+    ? `<select name="${name}" aria-label="${aria}">${fd.names.map((t, i) => `<option value="${i}" ${i === val ? "selected" : ""}>${t}</option>`).join("")}</select>`
+    : `<input name="${name}" type="number" min="${fd.lo}" max="${fd.hi}" value="${esc(String(val ?? fd.lo))}" aria-label="${aria}">`;
+  const rows = CRON_FIELDS.map((fd, i) => {
+    const p = parts[i], k = `cron_${fd.key}`, u = fd.unit || "";
+    const modes = CRON_MODES.filter((m) => fd.modes[m])
+      .map((m) => `<option value="${m}" ${m === p.mode ? "selected" : ""}>${fd.modes[m]}</option>`).join("");
+    const n = `<input name="${k}_n" type="number" min="1" max="${fd.hi}" value="${esc(String(p.n || 2))}" aria-label="每隔几个">`;
+    const list = fd.names
+      ? fd.names.map((t, j) => `<label class="cron-day"><input type="checkbox" name="${k}_list" value="${j}" ${(p.list || []).includes(j) ? "checked" : ""}> ${t}</label>`).join("")
+      : `<input name="${k}_list" value="${esc((p.list || []).join("、"))}" placeholder="比如 1、15" aria-label="哪几个，用顿号或逗号隔开" class="cron-list">`;
+    return `<div class="cron-row" data-field="${fd.key}"><span class="cron-label">${fd.label}</span>
+      <select name="${k}_mode" aria-label="${fd.label}怎么定">${modes}</select>
+      <span data-m="at">${fd.at ? fd.at[0] : ""} ${sel(fd, `${k}_a`, p.a, "哪一个")} ${fd.at ? fd.at[1] : ""}</span>
+      <span data-m="range rstep">从 ${sel(fd, `${k}_from`, p.mode === "range" || p.mode === "rstep" ? p.a : fd.lo, "从")} ${u} 到 ${sel(fd, `${k}_to`, p.mode === "range" || p.mode === "rstep" ? p.b : fd.hi, "到")} ${u}</span>
+      <span data-m="step rstep">每隔 ${n} ${fd.stepUnit || ""}</span>
+      <span data-m="list">${list}</span></div>`;
+  }).join("");
+  return `<div class="cron-builder" data-for="cron">${rows}
+    <p class="muted small">日期和星期都限定了时，满足其中一个就到点。</p></div>`;
+}
+function syncCronBuilder(f) {
+  f.querySelectorAll(".cron-row").forEach((row) => {
+    const mode = row.querySelector("select[name$=_mode]")?.value;
+    if (!mode) return;
+    row.querySelectorAll("[data-m]").forEach((el) => { el.hidden = !el.dataset.m.split(" ").includes(mode); });
+  });
+}
+// 星期的范围到周日为止（周五到周日）：周日写 7，写成 0 就成了“5-0”，cron 不认
+const cronTo = (fd, g) => (fd.key === "dow" && g("to") === "0" && g("from") !== "0" ? "7" : g("to"));
+function cronFromBuilder(f) {
+  if (f.elements.cron_raw) return f.elements.cron_raw.value.trim();
+  return CRON_FIELDS.map((fd) => {
+    const k = `cron_${fd.key}`, g = (x) => f.elements[`${k}_${x}`]?.value ?? "";
+    switch (g("mode")) {
+      case "at": return g("a");
+      case "range": return `${g("from")}-${cronTo(fd, g)}`;
+      case "step": return `*/${g("n")}`;
+      case "rstep": return `${g("from")}-${cronTo(fd, g)}/${g("n")}`;
+      case "list": {
+        const vals = fd.names ? [...f.querySelectorAll(`[name=${k}_list]:checked`)].map((c) => c.value)
+          : g("list").split(/[\s,，、]+/).filter(Boolean);
+        // 没填或填了不是数字：不悄悄当成“每…”，让预览与保存报出来
+        if (!vals.length || vals.some((v) => !/^\d+$/.test(v))) throw new Error(`${fd.label}选了“${fd.modes.list}”，要填几个数字（比如 1、15）`);
+        return [...new Set(vals.map(Number))].sort((a, b) => a - b).join(",");
+      }
+      default: return "*";
+    }
+  }).join(" ");
 }
 // 一次性的到点时间、结束时间按表单里选的时区填（空 = 浏览器本地）：墙上时间 ↔ 时间戳
 const tzShift = (ms, tz) => {  // 那个时区比 UTC 快多少毫秒；时区不认识就按浏览器本地
@@ -3972,6 +4045,18 @@ const inputTs = (v, tz) => {
   return (wall - tzShift(first, tz)) / 1000;  // 再算一次：跨夏令时切换的那天偏移会变
 };
 const sameMinute = (a, b) => a != null && b != null && Math.floor(a / 60) === Math.floor(b / 60);
+
+// 时区的候选：这个定时现在的、你的、这台电脑的放最前（同一个只列一次，标出是谁的），其余是浏览器认得的全部 IANA 时区。
+// 输入框可以自由填，服务器认得的 IANA 名都行（后端带 tzdata）。
+const tzOptions = (current, browserTz) => {
+  const tags = new Map();
+  const tag = (z, t) => { if (z) tags.set(z, [...(tags.get(z) || []), t]); };
+  tag(current, "现在用的"); tag(S.me?.tz, "你的时区"); tag(browserTz, "这台电脑的时区");
+  let all = [];
+  try { all = Intl.supportedValuesOf("timeZone"); } catch { /* 老浏览器：只给常用的 */ }
+  const zones = [...new Set([...tags.keys(), "Asia/Shanghai", "UTC", ...all])];
+  return zones.map((z) => `<option value="${esc(z)}"${tags.has(z) ? ` label="${esc(tags.get(z).join("、"))}"` : ""}>`).join("");
+};
 
 // 新建 / 修改定时任务的表单（docs/scheduled-tasks.md 9.1）：“定时任务”页、助理与定时、项目页都用这一个。
 // preset：新建时预先填好的（scope、project_id、agent_id、title、instruction、cron）
@@ -4006,15 +4091,14 @@ async function editRoutine(x, preset = {}) {
     <div class="field"><label for="se-kind">什么时候</label><div class="sched-when">
       <select id="se-kind" name="sched_kind">${SCHED_KINDS.map(([v, t]) => opt(v, t, v === init.kind)).join("")}</select>
       <select name="sched_dow" aria-label="周几" data-for="weekly">${[1, 2, 3, 4, 5, 6, 0].map((d) => opt(d, `周${"日一二三四五六"[d]}`, String(d) === (init.dow || "1"))).join("")}</select>
-      <input name="sched_dom" type="number" min="1" max="31" value="${esc(init.dom || "1")}" aria-label="几号" data-for="monthly">
+      <span class="sched-unit" data-for="monthly"><input name="sched_dom" type="number" min="1" max="31" value="${esc(init.dom || "1")}" aria-label="几号"> 号</span>
       <input name="sched_time" type="time" value="${esc(init.time)}" aria-label="几点" data-for="daily weekdays weekly monthly">
-      <input name="sched_minute" type="number" min="0" max="59" value="${esc(init.minute || "0")}" aria-label="第几分" data-for="hourly">
-      <input name="sched_every" type="number" min="1" max="1440" value="${esc(init.every || "30")}" aria-label="每隔几分钟" data-for="minutes">
+      <span class="sched-unit" data-for="hourly"><input name="sched_minute" type="number" min="0" max="59" value="${esc(init.minute || "0")}" aria-label="第几分"> 分</span>
+      <span class="sched-unit" data-for="minutes"><input name="sched_every" type="number" min="1" max="1440" value="${esc(init.every || "30")}" aria-label="每隔几分钟"> 分钟</span>
       <input name="sched_at" type="datetime-local" value="${x?.at ? localInput(x.at, x.tz) : ""}" aria-label="到点时间（按下面的时区）" data-for="once">
-      <input name="sched_cron" value="${esc(init.cron || "")}" placeholder="分 时 日 月 周" aria-label="cron" data-for="cron">
-    </div></div>
+    </div>${cronBuilderHtml(init.cron || "")}</div>
     <div class="field"><label for="se-tz">时区</label><input id="se-tz" name="sched_tz" list="se-tzs" value="${esc(x ? x.tz : S.me?.tz || browserTz)}" placeholder="空 = 服务器时间">
-      <datalist id="se-tzs">${[browserTz, "Asia/Shanghai", "UTC", "America/New_York", "Europe/London"].filter(Boolean).map((z) => `<option value="${esc(z)}">`).join("")}</datalist></div>
+      <datalist id="se-tzs">${tzOptions(x?.tz, browserTz)}</datalist></div>
     <p class="muted small sched-preview" aria-live="polite"></p>
     <div class="field"><label for="se-end">结束时间（可空，按上面的时区）</label><input id="se-end" name="sched_end" type="datetime-local" value="${x?.end_at ? localInput(x.end_at, x.tz) : ""}"></div>
     <div class="field" data-scope="personal"><label for="se-agent">叫谁做</label><select id="se-agent" name="sched_agent">${mine.map((a) => opt(a.id, a.id === S.me?.assistant_id ? `${a.name}（你的助理）` : a.name,
@@ -4068,6 +4152,7 @@ async function editRoutine(x, preset = {}) {
   };
   const sync = async () => {
     f.querySelectorAll("[data-for]").forEach((el) => { el.hidden = !el.dataset.for.split(" ").includes(f.sched_kind.value); });
+    syncCronBuilder(f);
     const sc = scope();
     f.querySelectorAll("[data-scope]").forEach((el) => { el.hidden = el.dataset.scope !== sc; });
     if (sc === "project") {
@@ -4077,7 +4162,9 @@ async function editRoutine(x, preset = {}) {
   };
   let seq = 0;
   const preview = async () => {
-    const box = $(".sched-preview", f), cron = cronFromForm(f), tz = f.sched_tz.value.trim(), my = ++seq;
+    const box = $(".sched-preview", f), tz = f.sched_tz.value.trim(), my = ++seq;
+    let cron;
+    try { cron = cronFromForm(f); } catch (e) { box.textContent = e.message; return; }
     if (f.sched_kind.value === "once" || !cron) { box.textContent = ""; return; }
     try {
       const next = await api(`/api/routines/preview?cron=${encodeURIComponent(cron)}&tz=${encodeURIComponent(tz)}`);
@@ -4090,15 +4177,17 @@ async function editRoutine(x, preset = {}) {
     if (e.target.name === "sched_exec") { syncExec(); return; }
     await sync(); preview();
   });
-  f.addEventListener("input", (e) => { if (e.target.name === "sched_cron" || e.target.name === "sched_tz") preview(); });
+  f.addEventListener("input", (e) => { if (e.target.closest(".cron-builder") || e.target.name === "sched_tz") preview(); });
   f.addEventListener("submit", async (e) => {
     e.preventDefault();
     const once = f.sched_kind.value === "once", tz = f.sched_tz.value.trim(), sc = scope();
     const at = once ? inputTs(f.sched_at.value, tz) : null;
     let endAt = inputTs(f.sched_end.value, tz);
     if (x && tz === x.tz && sameMinute(endAt, x.end_at)) endAt = x.end_at;  // 表单只到分钟：没动就原样留着
+    let cron;
+    try { cron = once ? "" : cronFromForm(f); } catch (e2) { $(".error", f).textContent = e2.message; return; }
     const body = { title: f.sched_title.value.trim(), instruction: f.sched_instruction.value.trim(), tz, end_at: endAt,
-      conversation: f.sched_conv.value, ...(once ? { at } : { cron: cronFromForm(f) }) };
+      conversation: f.sched_conv.value, ...(once ? { at } : { cron }) };
     if (once && !at) { $(".error", f).textContent = "选一个到点时间"; return; }
     if (sc === "project") {
       const v = f.sched_exec.value;
@@ -4181,9 +4270,15 @@ function renderRoutinesView() {
   else if (S.routines.error) setHtml(box, `<li class="empty">${esc(S.routines.error)}</li>`);
   else if (!list.length) setHtml(box, filtered ? '<li class="empty">没有符合筛选的定时任务</li>'
     : `<li class="routine-empty"><p>还没有定时任务</p><div class="actions">${ROUTINE_EXAMPLES.map((e, i) => `<button type="button" class="ghost" data-rex="${i}">${i ? "每周一在项目里出周报" : "每个工作日早上给我一份各项目进展"}</button>`).join("")}</div></li>`);
-  else setHtml(box, list.map((x) => `<li class="routine-row${x.id === S.routineSel ? " sel" : ""}" data-rid="${esc(x.id)}">
+  else setHtml(box, list.map((x) => routineRowHtml(x)).join(""));
+  renderRoutineDetail();
+}
+
+// 一个定时任务的一行（“定时任务”页与项目页的“定时任务”标签共用）
+function routineRowHtml(x, inProject = false) {  // inProject：在项目页里，不再标是哪个项目的
+  return `<li class="routine-row${x.id === S.routineSel ? " sel" : ""}" data-rid="${esc(x.id)}">
       <button type="button" class="routine-main" data-ropen="${esc(x.id)}" aria-label="查看定时 ${esc(x.title)}">
-        <span class="n">${x.scope === "project" ? "" : "⏰ "}${esc(x.title)} <span class="vis-tag ${x.scope === "project" ? "shared" : ""}">${x.scope === "project" ? esc(x.project_name || "项目") : "个人"}</span>${x.wake ? ' <span class="vis-tag">叫醒</span>' : ""}</span>
+        <span class="n">${x.scope === "project" ? "" : "⏰ "}${esc(x.title)}${inProject ? "" : ` <span class="vis-tag ${x.scope === "project" ? "shared" : ""}">${x.scope === "project" ? esc(x.project_name || "项目") : "个人"}</span>`}${x.wake ? ' <span class="vis-tag">叫醒</span>' : ""}</span>
         <span class="s">${esc(x.when)} · ${routineState(x)}</span>
         <span class="s">执行：${routineWho(x)} · 推送给 ${routineTo(x)}</span></button>
       <span class="s routine-where">结果在 ${routineWhere(x)}</span>
@@ -4194,8 +4289,7 @@ function renderRoutinesView() {
         <button type="button" class="ghost icon sm" data-redit="${esc(x.id)}" aria-label="修改定时 ${esc(x.title)}" title="修改">${ICON.edit}</button>`}
         <button type="button" class="ghost icon sm rm" data-rdel="${esc(x.id)}" aria-label="删除定时 ${esc(x.title)}" title="删除">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 8h8"/></svg></button>` : ""}
-      </span></li>`).join(""));
-  renderRoutineDetail();
+      </span></li>`;
 }
 
 async function renderRoutineDetail() {
@@ -4251,33 +4345,80 @@ function bindRoutines() {
       return;
     }
     if (t.dataset.ropen) { S.routineSel = t.dataset.ropen; S.routineRuns = null; renderRoutinesView(); return; }
-    if (t.dataset.redit) { editRoutine(find(t.dataset.redit)); return; }
-    try {
-      if (t.dataset.rrun) {
-        t.disabled = true;
-        const r = await api(`/api/routines/${t.dataset.rrun}/run`, { method: "POST" });
-        if (r?.status === "failed" || r?.status === "skipped") alert(`没跑起来：${r.reason || SCHED_STATUS[r.status]}`);
-        S.routineRuns = null; await loadRoutines();
-      } else if (t.dataset.rdel) {
-        const x = find(t.dataset.rdel);
-        if (!confirm(`删除定时「${x?.title || ""}」？删了就不会再到点${x?.scope === "project" ? "；它的定时会话会归档为只读" : ""}。`)) return;
-        await api(`/api/routines/${t.dataset.rdel}`, { method: "DELETE" });
-        if (S.routineSel === t.dataset.rdel) S.routineSel = null;
-        await Promise.all([loadRoutines(), loadSchedules()]);
-      } else if (t.dataset.rpart) {
-        await api(`/api/routines/${S.routineSel}/agents/${t.dataset.rpart}`, { method: "PUT", body: { participate: t.dataset.on === "1" } });
-        await loadRoutines();
-      }
-    } catch (ex) { err(ex); } finally { t.disabled = false; }
+    if (t.dataset.rpart) {
+      try { await api(`/api/routines/${S.routineSel}/agents/${t.dataset.rpart}`, { method: "PUT", body: { participate: t.dataset.on === "1" } }); await loadRoutines(); }
+      catch (ex) { err(ex); }
+      return;
+    }
+    await routineAction(t, find, () => { S.routineRuns = null; return Promise.all([loadRoutines(), loadSchedules()]); });
   });
   view.addEventListener("change", async (e) => {
     const t = e.target;
     if (t.id === "routine-project") { S.routineFilter.project = t.value; S.routines = null; renderRoutinesView(); return; }
-    if (t.dataset.rtoggle) {
-      try { await api(`/api/routines/${t.dataset.rtoggle}`, { method: "PATCH", body: { enabled: t.checked } }); await Promise.all([loadRoutines(), loadSchedules()]); }
-      catch (ex) { t.checked = !t.checked; err(ex); }
-    }
+    await routineToggle(t, () => Promise.all([loadRoutines(), loadSchedules()]));
   });
+}
+
+// 一行上的按钮：修改、现在跑一次、删除（“定时任务”页与项目页共用）；reload 之后重新取列表
+async function routineAction(t, find, reload) {
+  if (t.dataset.redit) { editRoutine(find(t.dataset.redit)); return; }
+  try {
+    if (t.dataset.rrun) {
+      t.disabled = true;
+      const r = await api(`/api/routines/${t.dataset.rrun}/run`, { method: "POST" });
+      if (r?.status === "failed" || r?.status === "skipped") alert(`没跑起来：${r.reason || SCHED_STATUS[r.status]}`);
+      await reload();
+    } else if (t.dataset.rdel) {
+      const x = find(t.dataset.rdel);
+      if (!confirm(`删除定时「${x?.title || ""}」？删了就不会再到点${x?.scope === "project" ? "；它的定时会话会归档为只读" : ""}。`)) return;
+      await api(`/api/routines/${t.dataset.rdel}`, { method: "DELETE" });
+      if (S.routineSel === t.dataset.rdel) S.routineSel = null;
+      await reload();
+    }
+  } catch (ex) { alert(ex.message); } finally { t.disabled = false; }
+}
+async function routineToggle(t, reload) {
+  if (!t.dataset.rtoggle) return;
+  try { await api(`/api/routines/${t.dataset.rtoggle}`, { method: "PATCH", body: { enabled: t.checked } }); await reload(); }
+  catch (ex) { t.checked = !t.checked; alert(ex.message); }
+}
+
+// 项目页的“定时任务”标签：这个项目的定时，在这里建、开关、现在跑、改、删；点一行到“定时任务”页看详情与执行记录
+async function loadProjectRoutines(st) {
+  const pid = st.pid, my = (st.routinesSeq = (st.routinesSeq || 0) + 1);  // 先发后到的旧结果不盖掉新的
+  let got;
+  try { got = await api(`/api/routines?project_id=${encodeURIComponent(pid)}`); } catch (e) { got = { error: e.message }; }
+  if (my !== st.routinesSeq) return;
+  st.routines = got;
+  // 这个标签里没有要打字的输入框：刚点过的开关还带着焦点也照样重绘
+  if (S.assets === st && st.tab === "routines") renderProjectPage(true);
+}
+function renderProjectRoutinesTab(box, d, st) {
+  if (st.routines === undefined) { st.routines = null; loadProjectRoutines(st); }
+  const list = Array.isArray(st.routines) ? st.routines : [];
+  const body = !st.routines ? '<li class="empty">加载中…</li>' : st.routines.error ? `<li class="empty">${esc(st.routines.error)}</li>`
+    : list.length ? list.map((x) => routineRowHtml(x, true)).join("")
+    : `<li class="routine-empty"><p>这个项目还没有定时任务</p><div class="actions"><button type="button" class="ghost" data-rex="1">每周一出周报</button></div></li>`;
+  setHtml(box, `<div class="view-head"><div></div><div class="actions"><a class="button ghost" href="#routines-${esc(d.id)}">在“定时任务”页里看</a>
+      <button type="button" data-rnew>新建定时任务</button></div></div>
+    <ul class="routine-list">${body}</ul>`);
+  if (box.dataset.bound) return;
+  box.dataset.bound = "1";  // 面板节点每次重绘都是新的（renderProjectPage 换了整页），按节点只绑一次
+  const find = (id) => (Array.isArray(st.routines) ? st.routines : []).find((x) => x.id === id);
+  const reload = () => loadProjectRoutines(st);
+  box.addEventListener("click", async (e) => {
+    const t = e.target.closest("button");
+    if (!t) return;
+    if (t.dataset.rnew !== undefined) { editRoutine(null, { scope: "project", project_id: d.id }); return; }
+    if (t.dataset.rex !== undefined) { editRoutine(null, { ...ROUTINE_EXAMPLES[1], project_id: d.id }); return; }
+    if (t.dataset.ropen) {  // 详情与执行记录在“定时任务”页里
+      S.routineFilter = { filter: "", project: d.id }; S.routineSel = t.dataset.ropen; S.routineRuns = null; S.routines = null;
+      location.hash = `#routines-${d.id}`;
+      return;
+    }
+    await routineAction(t, find, reload);
+  });
+  box.addEventListener("change", (e) => routineToggle(e.target, reload));
 }
 
 // 定时任务到点的那一条（role=routine，docs/scheduled-tasks.md 4.3）：不是哪个人说的。群聊里默认折叠成一行，

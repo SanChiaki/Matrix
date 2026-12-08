@@ -1091,6 +1091,19 @@ dialog.preview.sched-dlg .preview-card { width: auto; overflow-y: auto; }
 .sched-when input[type=time], .sched-when input[type=datetime-local] { width: 200px; }
 .sched-when input[name=sched_cron] { flex: 1 1 180px; }
 .sched-when [hidden] { display: none; }
+.sched-unit { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); }
+.cron-builder { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.cron-builder[hidden], .cron-row [hidden] { display: none; }
+.cron-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; color: var(--text-2); }
+.cron-row > * { width: auto; flex: 0 1 auto; }
+.cron-row [data-m]:not([hidden]) { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cron-row select { width: auto; }
+.cron-row select[name$=_mode] { flex-shrink: 0; }
+.cron-row .cron-label { width: 3em; color: var(--text); }
+.cron-row input[type=number] { width: 72px; }
+.cron-row .cron-list { width: 160px; }
+.cron-row .cron-day { display: inline-flex; align-items: center; gap: 2px; margin-right: 6px; }
+.cron-row .cron-day input { width: auto; }
 .sched-preview { margin-top: 8px; min-height: 1.2em; }
 /* 定时任务到点的那一条（role=routine）：群聊里折叠成一行，推送会话里展开 */
 .msg.event.routine { align-self: stretch; width: auto; flex-direction: column; gap: 2px; }
@@ -1108,7 +1121,9 @@ dialog.preview.sched-dlg .preview-card { width: auto; overflow-y: auto; }
 .routine-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding: 12px 16px;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
 .routine-row.sel { border-color: var(--accent); }
-.routine-main { all: unset; cursor: pointer; display: flex; flex-direction: column; gap: 2px; min-width: 0; grid-row: span 2; }
+.routine-row:hover { border-color: var(--border-strong); background: var(--surface-2); }
+/* 行主体是透明按钮：整行一起响应悬停，按钮自己不着色（覆盖全局 button:hover 的主色） */
+.routine-main, .routine-main:hover { all: unset; cursor: pointer; display: flex; flex-direction: column; gap: 2px; min-width: 0; grid-row: span 2; }
 .routine-main:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: var(--radius-xs); }
 .routine-row .n { font-weight: 500; }
 .routine-row .s { color: var(--muted); font-size: var(--fs-sm); }

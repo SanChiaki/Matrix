@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -124,6 +125,51 @@ def test_skills_are_read_only_where_others_are_present(tmp_path: Path):
     assert "技能这一轮只读" in net.runtime.calls[-1].prompt
     net.send_message(net.direct_chat(a.id, actor=alice).id, "改技能", actor=alice, background=False)
     assert (skill / "SKILL.md").read_text(encoding="utf-8") == "改过"
+
+
+def test_same_size_edit_in_the_same_instant_is_written_back(tmp_path: Path):
+    """修改时间精度有限：刚拷进来的文件被改成一样大小、修改时间也没变，写回仍认得出改过（快照时另记了 sha）。"""
+    import os
+
+    from matrix import homedir
+
+    home, dest = tmp_path / "home", tmp_path / "work" / "agent-home"
+    (home / "skills").mkdir(parents=True)
+    f = home / "skills" / "SKILL.md"
+    f.write_text("原样", encoding="utf-8")
+    before = homedir.mount(home, dest)
+    w = dest / "skills" / "SKILL.md"
+    st = w.stat()
+    w.write_text("改过", encoding="utf-8")
+    os.utime(w, ns=(st.st_atime_ns, st.st_mtime_ns))  # 像是在同一个时刻里改的
+    assert homedir.sync_back(home, dest, before).written == ["skills/SKILL.md"]
+    assert f.read_text(encoding="utf-8") == "改过"
+    # 没改的照旧不写；修改时间早就不新的文件不读内容
+    before = homedir.mount(home, dest)
+    assert homedir.sync_back(home, dest, before).written == []
+    old = time.time_ns() - 3600 * 10**9
+    os.utime(f, ns=(old, old))
+    assert homedir.fingerprint(home)["skills/SKILL.md"][2] == ""
+
+
+def test_settled_copies_are_not_hashed_but_edits_still_show(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """沙箱里私有目录的材料是刚拷出来的：settle 把修改时间拨回去，拍快照一个都不读；改成同样大小的内容照样认得出。"""
+    from matrix import homedir
+
+    d = tmp_path / "agent-home"
+    (d / "notes").mkdir(parents=True)
+    for i in range(5):
+        (d / "notes" / f"{i}.md").write_text("原样", encoding="utf-8")
+    homedir.settle(d)
+    read = []
+    real = homedir._sha
+    monkeypatch.setattr(homedir, "_sha", lambda p: read.append(p) or real(p))
+    before = homedir.fingerprint(d)
+    assert read == []
+    (d / "notes" / "2.md").write_text("改过", encoding="utf-8")
+    after = homedir.fingerprint(d)
+    changed = [rel for rel, fp in after.items() if not homedir.same(before.get(rel), fp, d / rel)]
+    assert changed == ["notes/2.md"]
 
 
 # ================= open_note 两段式与拦截 =================
