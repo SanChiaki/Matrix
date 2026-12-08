@@ -1132,7 +1132,7 @@ dialog.preview.sched-dlg .preview-card { width: auto; overflow-y: auto; }
 .routine-row .s { color: var(--muted); font-size: var(--fs-sm); }
 .routine-where { justify-self: end; }
 /* 执行 Agent、推送给：两栏分开写，标签浅一点，中间留宽 */
-.routine-meta { display: flex; flex-wrap: wrap; gap: 4px 28px; }
+.routine-meta { display: flex; flex-wrap: wrap; gap: 4px 24px; }
 .routine-meta .k { color: var(--muted); }
 .routine-meta .v { color: var(--text-2); }
 /* 删除（垃圾桶）：和旁边的修改按钮同一个样子，悬停变红 */
@@ -1140,6 +1140,8 @@ button.ghost.del:hover { background: color-mix(in srgb, var(--rejected) 12%, tra
 /* 助理与定时：删除和成员列表一样，悬停那一行才露出来 */
 .sched-list .del { opacity: 0; }
 .sched-list li:hover .del, .sched-list .del:focus-visible { opacity: 1; }
+/* 触屏没有悬停：一直露出来，不然看不到也点不着 */
+@media (hover: none) { .sched-list .del, .member-list .rm { opacity: 1; } }
 .routine-head { margin-bottom: 16px; }   /* 项目页标签里：按钮和下面的列表隔开 */
 .routine-ops { display: flex; align-items: center; gap: 8px; justify-self: end; flex-wrap: wrap; }
 .routine-ops .icon svg { width: 14px; height: 14px; }

@@ -4234,8 +4234,10 @@ function routineWho(x) {
   if (x.scope !== "project") return esc(x.agent_name || "");
   if (x.agent_id) return esc(x.agent_name || aname(x.agent_id));
   const n = (x.executors || []).filter((e) => e.participating).length;
-  return `角色「${esc(x.role_name || x.role)}」· ${n} 个`;
+  return `「${esc(x.role_name || x.role)}」（${n} 个 Agent）`;
 }
+// 执行的是一个 Agent 还是一个角色（项目定时可以交给角色，每次叫这个角色的几个成员）
+const routineWhoLabel = (x) => (x.scope === "project" && !x.agent_id ? "执行角色" : "执行 Agent");
 function routineTo(x) {
   if (x.scope !== "project") return "你";
   return x.recipients_view === "all" ? "全体参与者" : (x.recipients_view || []).map((e) => esc(e === S.me?.email ? "你" : e)).join("、");
@@ -4280,7 +4282,7 @@ function routineRowHtml(x, inProject = false) {  // inProject：在项目页里�
       <button type="button" class="routine-main" data-ropen="${esc(x.id)}" aria-label="查看定时 ${esc(x.title)}">
         <span class="n">${x.scope === "project" ? "" : "⏰ "}${esc(x.title)}${inProject ? "" : ` <span class="vis-tag ${x.scope === "project" ? "shared" : ""}">${x.scope === "project" ? esc(x.project_name || "项目") : "个人"}</span>`}${x.wake ? ' <span class="vis-tag">叫醒</span>' : ""}</span>
         <span class="s routine-meta"><span class="v">${esc(x.when)}</span><span>${routineState(x)}</span></span>
-        <span class="s routine-meta"><span><span class="k">执行 Agent：</span><span class="v">${routineWho(x)}</span></span><span><span class="k">推送给：</span><span class="v">${routineTo(x)}</span></span></span></button>
+        <span class="s routine-meta"><span><span class="k">${routineWhoLabel(x)}：</span><span class="v">${routineWho(x)}</span></span><span><span class="k">推送给：</span><span class="v">${routineTo(x)}</span></span></span></button>
       <span class="s routine-where">${x.conversation?.missing ? "" : "运行在 "}${routineWhere(x, true)}</span>
       <span class="routine-ops">
         ${!x.enabled && !x.wake && ROUTINE_FIX[x.paused_reason] && x.can_manage ? `<button type="button" class="ghost sm" data-redit="${esc(x.id)}">${ROUTINE_FIX[x.paused_reason]}</button>` : ""}
@@ -4318,7 +4320,7 @@ async function renderRoutineDetail() {
     <dl><dt>指令</dt><dd class="pre">${esc(x.instruction)}</dd>
       <dt>时间</dt><dd>${esc(x.when)}${x.end_at ? ` · 到 ${schedTime(x.end_at, viewerTz())} 结束` : ""}${x.next_run_at ? ` · 下次 ${schedTime(x.next_run_at, viewerTz())}` : ""}</dd>
       <dt>状态</dt><dd>${x.enabled ? "启用" : routineState(x)}${x.error ? ` · ${esc(x.error)}` : ""}${x.failures ? ` · 连续失败 ${x.failures} 次` : ""}</dd>
-      <dt>执行 Agent</dt><dd>${routineWho(x)}</dd>${exec}
+      <dt>${routineWhoLabel(x)}</dt><dd>${routineWho(x)}</dd>${exec}
       <dt>推送给</dt><dd>${routineTo(x)}</dd>
       <dt>运行在</dt><dd>${routineWhere(x)}</dd>
       <dt>改动</dt><dd>第 ${x.revision} 版</dd></dl>
