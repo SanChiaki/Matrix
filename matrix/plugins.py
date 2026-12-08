@@ -228,9 +228,21 @@ class Manifest:
             "settings": [{"key": x.key, "label": x.label, "type": x.type, "options": list(x.options), "required": x.required}
                          for x in self.settings],
             "triggers": [{"key": t.key, "type": t.type, "to": t.to, "label": self.trigger_label(t), "text": t.text, "table": t.table, "cron": t.cron,
+                          "cron_text": _cron_text(t.cron),
                           "when": ({"field": t.when_field, "equals": t.when_equals} if t.when_field else
                                    {"event": "create"} if t.on_create else None)} for t in self.triggers],
         }
+
+
+def _cron_text(cron: str) -> str:
+    """插件定时触发的时间，说成文字给人看（routines 引用了本模块，这里用的时候再引）。"""
+    if not cron:
+        return ""
+    from .routines import describe
+    try:
+        return describe(cron)
+    except ValueError:
+        return f"定时「{cron}」"
 
 
 # ================= 清单 =================

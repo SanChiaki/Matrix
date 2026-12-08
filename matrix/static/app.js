@@ -1802,19 +1802,6 @@ function renderSkillsTab(box, d, st) {
 }
 
 // 定时触发给人看的说法：常见写法换成“每天 / 每周几 / 每月几号 几点”，其余原样显示
-function cronText(expr) {
-  const [mi, h, dom, mon, dow] = String(expr || "").trim().split(/\s+/);
-  const at = /^\d+$/.test(mi) && /^\d+$/.test(h) ? `${h.padStart(2, "0")}:${mi.padStart(2, "0")}` : null;
-  const week = "日一二三四五六日";
-  if (at && mon === "*") {
-    if (dom === "*" && dow === "*") return `每天 ${at}`;
-    if (dom === "*" && /^[0-7](,[0-7])*$/.test(dow)) return `每周${dow.split(",").map((d) => week[+d]).join("、")} ${at}`;
-    if (dom === "*" && dow === "1-5") return `工作日 ${at}`;
-    if (/^\d+$/.test(dom) && dow === "*") return `每月 ${dom} 号 ${at}`;
-  }
-  return `定时「${expr}」`;
-}
-
 // 连接器面板：这个项目用到的外部服务，从四处汇总——资料里的链接（按域名认，或主持人指定）、插件声明的、实际调用过的、
 // 主持人手动添加的。项目不持有任何人的授权：就绪状态按成员给，不给是谁的账号；“你的授权”只有你自己看得到（不变量 19）
 const READY_CN = { ready: ["ok", "能用"], ask: ["warn", "用到时问所有者"], not_enabled: ["", "没开放"], unauthorized: ["bad", "还没连"] };
@@ -1979,7 +1966,7 @@ const triggerWhen = (t, p) => {
   const tb = (p.tables || []).find((x) => x.key === t.table);
   const table = tb?.title || t.table, field = tb?.fields.find((f) => f.key === t.when?.field)?.label || t.when?.field;
   return t.type === "webhook" ? `外部系统调用回调地址${t.table ? `，新增一条「${table}」` : ""}`
-    : t.type === "schedule" ? cronText(t.cron)
+    : t.type === "schedule" ? t.cron_text
     : t.when?.event === "create" ? `「${table}」新增记录` : `「${table}」的${field}变成「${t.when?.equals}」`;
 };
 

@@ -12701,7 +12701,6 @@ NOTE_DEFERRED = ("`{path}` 来自别的场合，会在下一轮交给你。读�
                  "（直到所有者允许或换新会话），用到它的回复要先给你的所有者确认。现在先简短告诉对方你在查资料，结束这一轮。")
 FLOW_REFUSED = ("这个会话读过来自{where}的资料，{tool} 会让项目里当时不在场的人看到，网络不放行（不是违规）。"
                 "要用就写进你的回复，由你的所有者确认后发出；或者不用那些资料。")
-WEEKDAYS = "一二三四五六日"
 def _unmount(rel: str) -> str:
     """Agent 写的相对路径：去掉 `./`；在 dsh 工作区里跑的 Agent 看到的副本在 `./.matrix/` 下，也去掉这一层。"""
     rel = rel.removeprefix("./")
@@ -12713,7 +12712,7 @@ LIMIT_FIELDS = ("timeout_s", "max_delegations")
 
 
 def _when_text(s: Schedule) -> str:
-    """定时什么时候到点，给人看的说法。常见的几种 cron 说成中文，其余原样写出；设了时区的在后面写上时区。"""
+    """定时什么时候到点，给人看的说法（cron 逐段说成中文，routines.describe）；设了时区的在后面写上时区。"""
     tz = f"（{s.tz}）" if s.tz else ""
     if not s.cron:
         try:
@@ -12721,26 +12720,10 @@ def _when_text(s: Schedule) -> str:
         except rt.RoutineTimeError:
             w = rt.wall(s.at or 0)
         return f"{w:%m-%d %H:%M} 一次{tz}"
-    parts = s.cron.split()
-    text = f"cron {s.cron}"
-    if len(parts) == 5 and parts[2] == parts[3] == "*" and parts[4] == "*" and parts[1] == "*":
-        if parts[0] == "*":
-            text = "每分钟"
-        elif re.fullmatch(r"\*/\d+", parts[0]):
-            text = f"每 {parts[0][2:]} 分钟"
-        elif parts[0].isdigit():
-            text = f"每小时第 {int(parts[0])} 分"
-    elif len(parts) == 5 and parts[0].isdigit() and parts[1].isdigit() and parts[3] == "*":
-        at = f"{int(parts[1]):02d}:{int(parts[0]):02d}"
-        if parts[2] == "*":
-            days = {"*": "每天", "1-5": "工作日", "0,6": "周末", "6,0": "周末"}.get(parts[4])
-            if days is None and parts[4].isdigit():
-                days = f"每周{WEEKDAYS[(int(parts[4]) - 1) % 7]}"
-            if days:
-                text = f"{days} {at}"
-        elif parts[2].isdigit() and parts[4] == "*":
-            text = f"每月 {int(parts[2])} 号 {at}"
-    return text + tz
+    try:
+        return rt.describe(s.cron) + tz
+    except (rt.RoutineTimeError, ValueError):  # 存下来的写法说不清（不该有）：原样写出
+        return f"cron {s.cron}{tz}"
 
 
 def _clean_limit(v: Any) -> int | None:

@@ -492,3 +492,33 @@ def test_a_finished_run_awaiting_round_cleanup_is_not_still_running(tmp_path: Pa
         with net._lock:
             net._seat_runs.pop(sid, None)
     net.wait_quiet()
+
+
+@pytest.mark.parametrize(("cron", "text"), [
+    ("0 9 * * 1-5", "工作日 09:00"), ("0 8 * * *", "每天 08:00"), ("0 9 * * 1", "每周一 09:00"), ("30 8 * * 7", "每周日 08:30"),
+    ("0 9 * * 0,6", "周末 09:00"), ("30 7 * * 1,3,5", "周一、周三、周五 07:30"), ("0 9 * * 1-3", "周一到周三 09:00"),
+    ("0 8 1 * *", "每月 1 号 08:00"), ("0 8 1,15 * *", "每月 1、15 号 08:00"), ("0 9 1-5,10 * *", "每月 1 号到 5 号、10 号 09:00"),
+    ("0 9 1 * 1", "每月 1 号或每周一 09:00"), ("0 0 1 1 *", "1 月 1 号 00:00"), ("0 9 * 1-6 *", "1 月到 6 月的每天 09:00"),
+    ("* * * * *", "每分钟"), ("*/15 * * * *", "每 15 分钟"), ("5 * * * *", "每小时第 5 分"),
+    ("*/15 9-18 * * 1-5", "工作日 9 点到 18 点，每 15 分钟"), ("0 9-18 * * *", "9 点到 18 点，整点"), ("0 */2 * * *", "每 2 小时，整点"),
+    ("15 9,12,18 * * *", "9、12、18 点，第 15 分"), ("30 9-17/2 * * *", "9 点到 17 点每 2 小时，第 30 分"),
+    ("0 9 */2 * *", "每月 1 号起每 2 天 09:00"),
+])
+def test_cron_is_described_in_words(cron, text):
+    """列表、详情、群聊事件里的时间都是文字，不出现 cron 符号。"""
+    assert rt.describe(cron) == text
+
+
+def test_every_cron_the_form_can_build_is_described_without_symbols():
+    """表单“自己组合”能拼出来的写法（每段 6 种）都说得成文字：里面没有 * , - / 这些符号。"""
+    import itertools
+    import random
+    field = {"min": (0, 59), "hour": (0, 23), "dom": (1, 31), "mon": (1, 12), "dow": (0, 6)}
+    def tokens(lo, hi, dow=False):
+        out = ["*", str(lo + 1), f"{lo}-{lo + 3}", f"{lo},{lo + 2}"]
+        return out if dow else out + ["*/2", f"{lo}-{hi}/3"]
+    rnd = random.Random(7)
+    combos = list(itertools.product(*(tokens(lo, hi, k == "dow") for k, (lo, hi) in field.items())))
+    for parts in rnd.sample(combos, 400):
+        text = rt.describe(" ".join(parts))
+        assert not set(text) & set("*,/-"), (parts, text)

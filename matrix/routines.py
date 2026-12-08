@@ -121,3 +121,86 @@ def grace(cron: str, due_ts: float, tz: str = "") -> float:
         return GRACE_MAX_S
     nxt = next_after(cron, due_ts, tz)
     return GRACE_MAX_S if nxt is None else min((nxt - due_ts) / 2, GRACE_MAX_S)
+
+
+# ================= 给人看的说法 =================
+_WEEK = "日一二三四五六日"   # cron 的周几：0 和 7 都是周日
+
+
+def _items(tok: str, lo: int, hi: int) -> list[tuple[int, int, int]] | None:
+    """一段 → [(起, 止, 步长)]；`*` 是 None。"""
+    if tok == "*":
+        return None
+    out = []
+    for item in tok.split(","):
+        rng, _, step = item.partition("/")
+        a, b = (lo, hi) if rng == "*" else ((int(x) for x in rng.split("-", 1)) if "-" in rng else (int(rng), int(rng)))
+        out.append((a, b, int(step) if step else 1))
+    return out
+
+
+def _list(items: list[tuple[int, int, int]], name, unit: str = "", every: str = "") -> str:
+    """几个值 / 范围连起来说：1、15 号；1 到 5、10 号；9 点到 18 点；周一到周五。every 是步长的单位（分钟、小时、天）。"""
+    u = f" {unit}" if unit else ""
+    words = []
+    for a, b, st in items:
+        if a == b:
+            words.append(f"{name(a)}{u}")
+        else:
+            span = f"{name(a)}{u}到 {name(b)}{u}" if unit else f"{name(a)}到{name(b)}"
+            words.append(span if st == 1 else f"{span}每 {st} {every}")
+    text = "、".join(words)
+    # 同一个单位只在最后写一次：1 号、15 号 → 1、15 号（没有范围时）
+    if unit and all(a == b for a, b, _ in items):
+        text = "、".join(name(a) for a, _, _ in items) + u
+    return text
+
+
+def describe(cron: str) -> str:
+    """五段 cron 说成中文：工作日 09:00、每月 1、15 号 08:00、工作日 9 点到 18 点，每 15 分钟……
+    写法不对时抛 RoutineTimeError。"""
+    parse(cron)  # 先校验
+    m, h, dom, mon, dow = " ".join(cron.split()).split()
+    mi, hi_ = _items(m, 0, 59), _items(h, 0, 23)
+    di, mo, wi = _items(dom, 1, 31), _items(mon, 1, 12), _items(dow, 0, 7)
+    single = lambda it: it is not None and len(it) == 1 and it[0][0] == it[0][1]  # noqa: E731
+    step_only = lambda tok: tok.startswith("*/")  # noqa: E731
+    # 时间：几点几分
+    if single(mi) and single(hi_):
+        time_ = f"{hi_[0][0]:02d}:{mi[0][0]:02d}"
+    else:
+        hours = "" if hi_ is None else f"每 {h[2:]} 小时" if step_only(h) else _list(hi_, str, "点", "小时")
+        if mi is None:
+            mins = "每分钟"
+        elif step_only(m):
+            mins = f"每 {m[2:]} 分钟"
+        elif single(mi):
+            mins = f"第 {mi[0][0]} 分"
+        else:
+            mins = "第 " + _list(mi, str, "分", "分钟")
+        if not hours:
+            time_ = f"每小时{mins}" if single(mi) else mins
+        elif single(mi):
+            whole = mi[0][0] == 0
+            time_ = f"{hours}，{'整点' if whole else mins}" if (step_only(h) or not single(hi_)) else f"{hours}的{mins}"
+        else:
+            time_ = f"{hours}，{mins}"
+    # 哪些天
+    days = ""
+    if wi is not None:
+        vals = {0 if v == 7 else v for a, b, st in wi for v in range(a, b + 1, st)}
+        if vals == {1, 2, 3, 4, 5}:
+            days = "工作日"
+        elif vals == {0, 6}:
+            days = "周末"
+        elif vals != set(range(7)):
+            days = ("每" if single(wi) else "") + _list(wi, lambda v: f"周{_WEEK[v]}", every="天")
+    if di is not None:
+        d = f"每月 1 号起每 {dom[2:]} 天" if step_only(dom) else ("每月 " if mo is None else "") + _list(di, str, "号", "天")
+        days = f"{d}或{days}" if days else d
+    if not days and single(mi) and single(hi_):
+        days = "每天"
+    if mo is not None:
+        months = f"每 {mon[2:]} 个月" if step_only(mon) else _list(mo, str, "月", "个月")
+        days = (f"{months} {days}" if days[0].isdigit() else f"{months}的{days}") if days else months
+    return f"{days} {time_}" if days else time_
