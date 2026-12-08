@@ -3920,7 +3920,7 @@ function bindSchedules(box) {
 
 // 定时的时间：表单里的几种常见写法 ↔ 五段 cron
 const SCHED_KINDS = [["daily", "每天"], ["weekdays", "工作日"], ["weekly", "每周"], ["monthly", "每月"], ["hourly", "每小时"],
-  ["minutes", "每隔几分钟"], ["once", "一次"], ["cron", "自定义 cron"]];
+  ["minutes", "每隔几分钟"], ["once", "一次"], ["cron", "自己组合"]];
 function cronFromForm(f) {
   const [h, m] = (f.sched_time.value || "09:00").split(":").map((x) => Number(x));
   switch (f.sched_kind.value) {
@@ -3930,7 +3930,7 @@ function cronFromForm(f) {
     case "monthly": return `${m} ${h} ${f.sched_dom.value || 1} * *`;
     case "hourly": return `${f.sched_minute.value || 0} * * * *`;
     case "minutes": { const n = Math.max(1, Number(f.sched_every.value) || 1); return n === 1 ? "* * * * *" : `*/${n} * * * *`; }
-    case "cron": return f.sched_cron.value.trim();
+    case "cron": return cronFromBuilder(f);
     default: return "";
   }
 }
@@ -3950,6 +3950,80 @@ function formFromCron(cron) {
     if (/^\*\/\d+$/.test(p[0])) return { kind: "minutes", time, every: p[0].slice(2) };
   }
   return { kind: "cron", time, cron };
+}
+// “自己组合”：cron 的五段各一行，每行先选怎么写（文字），再填数字；不让人直接写 * , - / 这些符号
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+const CRON_FIELDS = [
+  { key: "min", lo: 0, hi: 59, label: "分钟", every: "每分钟", at: ["第", "分"], unit: "分钟", step: "每隔", stepUnit: "分钟" },
+  { key: "hour", lo: 0, hi: 23, label: "小时", every: "每小时", at: ["", "点"], unit: "点", step: "每隔", stepUnit: "小时" },
+  { key: "dom", lo: 1, hi: 31, label: "日期", every: "每天", at: ["", "号"], unit: "号", step: "每隔", stepUnit: "天" },
+  { key: "mon", lo: 1, hi: 12, label: "月份", every: "每个月", at: ["", "月"], unit: "月", step: "每隔", stepUnit: "个月" },
+  { key: "dow", lo: 0, hi: 6, label: "星期", every: "不限星期", names: WEEKDAYS },
+];
+const CRON_MODES = [["every", "全部"], ["at", "只在"], ["range", "从…到…"], ["step", "每隔几个"], ["rstep", "从…到…每隔几个"], ["list", "只在这几个"]];
+function cronPart(tok, fd) {  // 一段 → {mode, a, b, n, list}
+  const v = (x) => { const k = Number(x); return fd.key === "dow" && k === 7 ? 0 : k; };
+  let m;
+  if (tok === "*") return { mode: "every" };
+  if ((m = /^\*\/(\d+)$/.exec(tok))) return { mode: "step", n: +m[1] };
+  if ((m = /^(\d+)-(\d+)\/(\d+)$/.exec(tok))) return { mode: "rstep", a: v(m[1]), b: v(m[2]), n: +m[3] };
+  if ((m = /^(\d+)-(\d+)$/.exec(tok))) return { mode: "range", a: v(m[1]), b: v(m[2]) };
+  if (/^\d+$/.test(tok)) return { mode: "at", a: v(tok) };
+  if (/^\d+(,\d+)+$/.test(tok)) return { mode: "list", list: tok.split(",").map(v) };
+  return null;
+}
+function cronBuilderHtml(cron) {
+  const toks = (cron || "").trim().split(/\s+/);
+  let parts = toks.length === 5 ? CRON_FIELDS.map((fd, i) => cronPart(toks[i], fd)) : null;
+  if (cron && (!parts || parts.some((p) => !p)))  // 组合不出来的旧写法：原样留着，不悄悄改掉
+    return `<div class="cron-builder" data-for="cron"><div class="cron-row"><span class="cron-label">原写法</span>
+      <input name="cron_raw" value="${esc(cron)}" aria-label="原来的时间写法" class="cron-list"></div></div>`;
+  if (!parts || parts.some((p) => !p)) parts = [{ mode: "at", a: 0 }, { mode: "at", a: 9 }, { mode: "every" }, { mode: "every" }, { mode: "range", a: 1, b: 5 }];
+  const sel = (fd, name, val, aria) => fd.names
+    ? `<select name="${name}" aria-label="${aria}">${fd.names.map((t, i) => `<option value="${i}" ${i === val ? "selected" : ""}>${t}</option>`).join("")}</select>`
+    : `<input name="${name}" type="number" min="${fd.lo}" max="${fd.hi}" value="${esc(String(val ?? fd.lo))}" aria-label="${aria}">`;
+  const rows = CRON_FIELDS.map((fd, i) => {
+    const p = parts[i], k = `cron_${fd.key}`, u = fd.unit || "";
+    const modes = CRON_MODES.filter(([m]) => !(fd.key === "dow" && (m === "step" || m === "rstep")))
+      .map(([m, t]) => `<option value="${m}" ${m === p.mode ? "selected" : ""}>${m === "every" ? fd.every : t}</option>`).join("");
+    const n = `<input name="${k}_n" type="number" min="1" max="${fd.hi}" value="${esc(String(p.n || 2))}" aria-label="每隔几个">`;
+    const list = fd.names
+      ? fd.names.map((t, j) => `<label class="cron-day"><input type="checkbox" name="${k}_list" value="${j}" ${(p.list || []).includes(j) ? "checked" : ""}> ${t}</label>`).join("")
+      : `<input name="${k}_list" value="${esc((p.list || []).join("、"))}" placeholder="比如 1、15" aria-label="哪几个，用顿号或逗号隔开" class="cron-list">`;
+    return `<div class="cron-row" data-field="${fd.key}"><span class="cron-label">${fd.label}</span>
+      <select name="${k}_mode" aria-label="${fd.label}怎么定">${modes}</select>
+      <span data-m="at">${fd.at ? fd.at[0] : ""} ${sel(fd, `${k}_a`, p.a, "哪一个")} ${fd.at ? fd.at[1] : ""}</span>
+      <span data-m="range rstep">从 ${sel(fd, `${k}_from`, p.mode === "range" || p.mode === "rstep" ? p.a : fd.lo, "从")} ${u} 到 ${sel(fd, `${k}_to`, p.mode === "range" || p.mode === "rstep" ? p.b : fd.hi, "到")} ${u}</span>
+      <span data-m="step rstep">每隔 ${n} ${fd.stepUnit || ""}</span>
+      <span data-m="list">${list}</span></div>`;
+  }).join("");
+  return `<div class="cron-builder" data-for="cron">${rows}
+    <p class="muted small">日期和星期都限定了时，满足其中一个就到点。</p></div>`;
+}
+function syncCronBuilder(f) {
+  f.querySelectorAll(".cron-row").forEach((row) => {
+    const mode = row.querySelector("select[name$=_mode]")?.value;
+    if (!mode) return;
+    row.querySelectorAll("[data-m]").forEach((el) => { el.hidden = !el.dataset.m.split(" ").includes(mode); });
+  });
+}
+function cronFromBuilder(f) {
+  if (f.elements.cron_raw) return f.elements.cron_raw.value.trim();
+  return CRON_FIELDS.map((fd) => {
+    const k = `cron_${fd.key}`, g = (x) => f.elements[`${k}_${x}`]?.value ?? "";
+    switch (g("mode")) {
+      case "at": return g("a");
+      case "range": return `${g("from")}-${g("to")}`;
+      case "step": return `*/${g("n")}`;
+      case "rstep": return `${g("from")}-${g("to")}/${g("n")}`;
+      case "list": {
+        const vals = fd.names ? [...f.querySelectorAll(`[name=${k}_list]:checked`)].map((c) => c.value)
+          : g("list").split(/[\s,，、]+/).filter(Boolean);
+        return vals.length ? [...new Set(vals.map(Number))].sort((a, b) => a - b).join(",") : "*";
+      }
+      default: return "*";
+    }
+  }).join(" ");
 }
 // 一次性的到点时间、结束时间按表单里选的时区填（空 = 浏览器本地）：墙上时间 ↔ 时间戳
 const tzShift = (ms, tz) => {  // 那个时区比 UTC 快多少毫秒；时区不认识就按浏览器本地
@@ -4018,16 +4092,12 @@ async function editRoutine(x, preset = {}) {
     <div class="field"><label for="se-kind">什么时候</label><div class="sched-when">
       <select id="se-kind" name="sched_kind">${SCHED_KINDS.map(([v, t]) => opt(v, t, v === init.kind)).join("")}</select>
       <select name="sched_dow" aria-label="周几" data-for="weekly">${[1, 2, 3, 4, 5, 6, 0].map((d) => opt(d, `周${"日一二三四五六"[d]}`, String(d) === (init.dow || "1"))).join("")}</select>
-      <input name="sched_dom" type="number" min="1" max="31" value="${esc(init.dom || "1")}" aria-label="几号" data-for="monthly">
+      <span class="sched-unit" data-for="monthly"><input name="sched_dom" type="number" min="1" max="31" value="${esc(init.dom || "1")}" aria-label="几号"> 号</span>
       <input name="sched_time" type="time" value="${esc(init.time)}" aria-label="几点" data-for="daily weekdays weekly monthly">
-      <input name="sched_minute" type="number" min="0" max="59" value="${esc(init.minute || "0")}" aria-label="第几分" data-for="hourly">
-      <input name="sched_every" type="number" min="1" max="1440" value="${esc(init.every || "30")}" aria-label="每隔几分钟" data-for="minutes">
+      <span class="sched-unit" data-for="hourly"><input name="sched_minute" type="number" min="0" max="59" value="${esc(init.minute || "0")}" aria-label="第几分"> 分</span>
+      <span class="sched-unit" data-for="minutes"><input name="sched_every" type="number" min="1" max="1440" value="${esc(init.every || "30")}" aria-label="每隔几分钟"> 分钟</span>
       <input name="sched_at" type="datetime-local" value="${x?.at ? localInput(x.at, x.tz) : ""}" aria-label="到点时间（按下面的时区）" data-for="once">
-      <input name="sched_cron" value="${esc(init.cron || "")}" placeholder="分 时 日 月 周" aria-label="cron" aria-describedby="se-cron-help" data-for="cron">
-    </div><p id="se-cron-help" class="muted small" data-for="cron">五段，空格隔开：分（0–59）时（0–23）日（1–31）月（1–12）周（0–6，周日是 0 或 7），按下面的时区。
-      每段写 <code>*</code>（每个）、数字、<code>1-5</code>（范围）、<code>1,15</code>（几个）、<code>*/10</code>（每隔 10）。
-      例：<code>0 9 * * 1-5</code> 工作日 9:00；<code>*/15 9-18 * * *</code> 每天 9:00 到 18:45 每 15 分钟；<code>0 8 1 * *</code> 每月 1 号 8:00。
-      日和周都写了具体值时，满足其一就到点。最快每分钟一次。</p></div>
+    </div>${cronBuilderHtml(init.cron || "")}</div>
     <div class="field"><label for="se-tz">时区</label><input id="se-tz" name="sched_tz" list="se-tzs" value="${esc(x ? x.tz : S.me?.tz || browserTz)}" placeholder="空 = 服务器时间">
       <datalist id="se-tzs">${tzOptions(x?.tz, browserTz)}</datalist></div>
     <p class="muted small sched-preview" aria-live="polite"></p>
@@ -4083,6 +4153,7 @@ async function editRoutine(x, preset = {}) {
   };
   const sync = async () => {
     f.querySelectorAll("[data-for]").forEach((el) => { el.hidden = !el.dataset.for.split(" ").includes(f.sched_kind.value); });
+    syncCronBuilder(f);
     const sc = scope();
     f.querySelectorAll("[data-scope]").forEach((el) => { el.hidden = el.dataset.scope !== sc; });
     if (sc === "project") {
@@ -4105,7 +4176,7 @@ async function editRoutine(x, preset = {}) {
     if (e.target.name === "sched_exec") { syncExec(); return; }
     await sync(); preview();
   });
-  f.addEventListener("input", (e) => { if (e.target.name === "sched_cron" || e.target.name === "sched_tz") preview(); });
+  f.addEventListener("input", (e) => { if (e.target.closest(".cron-builder") || e.target.name === "sched_tz") preview(); });
   f.addEventListener("submit", async (e) => {
     e.preventDefault();
     const once = f.sched_kind.value === "once", tz = f.sched_tz.value.trim(), sc = scope();
