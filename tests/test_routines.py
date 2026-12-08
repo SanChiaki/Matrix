@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from matrix import plugins as pluginfs
 from matrix import routines as rt
 from matrix.engine import NOTHING_NEW, Network, NetworkError
 from matrix.models import Schedule
@@ -502,7 +503,9 @@ def test_a_finished_run_awaiting_round_cleanup_is_not_still_running(tmp_path: Pa
     ("* * * * *", "每分钟"), ("*/15 * * * *", "每 15 分钟"), ("5 * * * *", "每小时第 5 分"),
     ("*/15 9-18 * * 1-5", "工作日 9 点到 18 点，每 15 分钟"), ("0 9-18 * * *", "9 点到 18 点，整点"), ("0 */2 * * *", "每 2 小时，整点"),
     ("15 9,12,18 * * *", "9、12、18 点，第 15 分"), ("30 9-17/2 * * *", "9 点到 17 点每 2 小时，第 30 分"),
-    ("0 9 */2 * *", "每月 1 号起每 2 天 09:00"),
+    ("0 9 */2 * *", "每月 1 号起每 2 天 09:00"), ("0 9 */2 1 *", "1 月 1 号起每 2 天 09:00"),
+    ("0 9 * * */2", "周二、周四、周六、周日 09:00"), ("0 9 * * 5-7", "周五到周日 09:00"), ("0 9 * * 1-5/2", "周一、周三、周五 09:00"),
+    ("0 9 * * 1-3,5", "周一到周三、周五 09:00"), ("0 9 1 * 0-6", "每月 1 号 09:00"),
 ])
 def test_cron_is_described_in_words(cron, text):
     """列表、详情、群聊事件里的时间都是文字，不出现 cron 符号。"""
@@ -522,3 +525,12 @@ def test_every_cron_the_form_can_build_is_described_without_symbols():
     for parts in rnd.sample(combos, 400):
         text = rt.describe(" ".join(parts))
         assert not set(text) & set("*,/-"), (parts, text)
+
+
+@pytest.mark.parametrize("dow", ["*", "0-6", "1-7", "0-7"])
+def test_weekday_covering_every_day_means_unrestricted(dow):
+    """星期写成 0-6、1-7 和 * 一样是“不限”：只看日期（和文字说法“每月 1 号”一致），不是“1 号或每天”。"""
+    parsed = pluginfs.parse_cron(f"0 9 1 * {dow}", min_gap=False)
+    second = time.strptime("2026-12-02 09:00", "%Y-%m-%d %H:%M")
+    first = time.strptime("2026-12-01 09:00", "%Y-%m-%d %H:%M")
+    assert pluginfs.cron_match(parsed, first) and not pluginfs.cron_match(parsed, second)

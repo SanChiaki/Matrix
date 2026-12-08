@@ -152,6 +152,26 @@ def test_same_size_edit_in_the_same_instant_is_written_back(tmp_path: Path):
     assert homedir.fingerprint(home)["skills/SKILL.md"][2] == ""
 
 
+def test_settled_copies_are_not_hashed_but_edits_still_show(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """沙箱里私有目录的材料是刚拷出来的：settle 把修改时间拨回去，拍快照一个都不读；改成同样大小的内容照样认得出。"""
+    from matrix import homedir
+
+    d = tmp_path / "agent-home"
+    (d / "notes").mkdir(parents=True)
+    for i in range(5):
+        (d / "notes" / f"{i}.md").write_text("原样", encoding="utf-8")
+    homedir.settle(d)
+    read = []
+    real = homedir._sha
+    monkeypatch.setattr(homedir, "_sha", lambda p: read.append(p) or real(p))
+    before = homedir.fingerprint(d)
+    assert read == []
+    (d / "notes" / "2.md").write_text("改过", encoding="utf-8")
+    after = homedir.fingerprint(d)
+    changed = [rel for rel, fp in after.items() if not homedir.same(before.get(rel), fp, d / rel)]
+    assert changed == ["notes/2.md"]
+
+
 # ================= open_note 两段式与拦截 =================
 def leaky(call: ScriptCall) -> str:
     """bob 问报价：第一轮要笔记，拿到后照实回答。"""

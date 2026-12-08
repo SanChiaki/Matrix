@@ -156,6 +156,19 @@ def _list(items: list[tuple[int, int, int]], name, unit: str = "", every: str = 
     return text
 
 
+def _weekdays(vals: set[int]) -> str:
+    """周几的集合，从周一排到周日，连着三天以上说成范围：周一、周三、周五；周五到周日；周日、周二、周四、周六。"""
+    order = sorted(7 if v == 0 else v for v in vals)
+    runs: list[list[int]] = []
+    for v in order:
+        if runs and v == runs[-1][-1] + 1:
+            runs[-1].append(v)
+        else:
+            runs.append([v])
+    name = lambda v: f"周{_WEEK[v]}"  # noqa: E731
+    return "、".join(f"{name(r[0])}到{name(r[-1])}" if len(r) >= 3 else "、".join(map(name, r)) for r in runs)
+
+
 def describe(cron: str) -> str:
     """五段 cron 说成中文：工作日 09:00、每月 1、15 号 08:00、工作日 9 点到 18 点，每 15 分钟……
     写法不对时抛 RoutineTimeError。"""
@@ -194,9 +207,9 @@ def describe(cron: str) -> str:
         elif vals == {0, 6}:
             days = "周末"
         elif vals != set(range(7)):
-            days = ("每" if single(wi) else "") + _list(wi, lambda v: f"周{_WEEK[v]}", every="天")
+            days = ("每" if len(vals) == 1 else "") + _weekdays(vals)
     if di is not None:
-        d = f"每月 1 号起每 {dom[2:]} 天" if step_only(dom) else ("每月 " if mo is None else "") + _list(di, str, "号", "天")
+        d = ("每月 " if mo is None else "") + f"1 号起每 {dom[2:]} 天" if step_only(dom) else ("每月 " if mo is None else "") + _list(di, str, "号", "天")
         days = f"{d}或{days}" if days else d
     if not days and single(mi) and single(hi_):
         days = "每天"

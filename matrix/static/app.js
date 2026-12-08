@@ -1368,7 +1368,7 @@ async function renderProjectPage(force = false) {
     : st.tab.startsWith("plugin:") || st.tab.startsWith("embed:")
     ? [g.name, st.tab, plugins.map((p) => [p.name, p.version, p.tabs, p.page_permissions]), embeds]
     : [d, g.name, g.description, st.tab, st.by, st.asc, st.note, st.dir, st.skill, st.skillNew, S.catalog, S.pluginCatalog, S.pluginSubs, st.hook, st.secret, st.rolesEdit, st.bpDraft, g.roles, g.setup_steps, g.blueprint, st.needKind, st.editNeed,
-       st.relForm, st.relEdit, st.tab === "routines" ? st.routines : null]);
+       st.relForm, st.relEdit, st.tab === "routines" ? st.routines : null, n.routines]);
   if (page.dataset.sig === sig) {  // 页头没变：对话标签照样要确认对话栏挂着、开的是对的对话（可能刚从别的视图回来）
     if (st.tab === "chat") showProjectChat(g, $("#pp-panel", page));
     return;
@@ -4002,19 +4002,23 @@ function syncCronBuilder(f) {
     row.querySelectorAll("[data-m]").forEach((el) => { el.hidden = !el.dataset.m.split(" ").includes(mode); });
   });
 }
+// 星期的范围到周日为止（周五到周日）：周日写 7，写成 0 就成了“5-0”，cron 不认
+const cronTo = (fd, g) => (fd.key === "dow" && g("to") === "0" && g("from") !== "0" ? "7" : g("to"));
 function cronFromBuilder(f) {
   if (f.elements.cron_raw) return f.elements.cron_raw.value.trim();
   return CRON_FIELDS.map((fd) => {
     const k = `cron_${fd.key}`, g = (x) => f.elements[`${k}_${x}`]?.value ?? "";
     switch (g("mode")) {
       case "at": return g("a");
-      case "range": return `${g("from")}-${g("to")}`;
+      case "range": return `${g("from")}-${cronTo(fd, g)}`;
       case "step": return `*/${g("n")}`;
-      case "rstep": return `${g("from")}-${g("to")}/${g("n")}`;
+      case "rstep": return `${g("from")}-${cronTo(fd, g)}/${g("n")}`;
       case "list": {
         const vals = fd.names ? [...f.querySelectorAll(`[name=${k}_list]:checked`)].map((c) => c.value)
           : g("list").split(/[\s,，、]+/).filter(Boolean);
-        return vals.length ? [...new Set(vals.map(Number))].sort((a, b) => a - b).join(",") : "*";
+        // 没填或填了不是数字：不悄悄当成“每…”，让预览与保存报出来
+        if (!vals.length || vals.some((v) => !/^\d+$/.test(v))) throw new Error(`${fd.label}选了“${fd.modes.list}”，要填几个数字（比如 1、15）`);
+        return [...new Set(vals.map(Number))].sort((a, b) => a - b).join(",");
       }
       default: return "*";
     }
@@ -4158,7 +4162,9 @@ async function editRoutine(x, preset = {}) {
   };
   let seq = 0;
   const preview = async () => {
-    const box = $(".sched-preview", f), cron = cronFromForm(f), tz = f.sched_tz.value.trim(), my = ++seq;
+    const box = $(".sched-preview", f), tz = f.sched_tz.value.trim(), my = ++seq;
+    let cron;
+    try { cron = cronFromForm(f); } catch (e) { box.textContent = e.message; return; }
     if (f.sched_kind.value === "once" || !cron) { box.textContent = ""; return; }
     try {
       const next = await api(`/api/routines/preview?cron=${encodeURIComponent(cron)}&tz=${encodeURIComponent(tz)}`);
@@ -4178,8 +4184,10 @@ async function editRoutine(x, preset = {}) {
     const at = once ? inputTs(f.sched_at.value, tz) : null;
     let endAt = inputTs(f.sched_end.value, tz);
     if (x && tz === x.tz && sameMinute(endAt, x.end_at)) endAt = x.end_at;  // 表单只到分钟：没动就原样留着
+    let cron;
+    try { cron = once ? "" : cronFromForm(f); } catch (e2) { $(".error", f).textContent = e2.message; return; }
     const body = { title: f.sched_title.value.trim(), instruction: f.sched_instruction.value.trim(), tz, end_at: endAt,
-      conversation: f.sched_conv.value, ...(once ? { at } : { cron: cronFromForm(f) }) };
+      conversation: f.sched_conv.value, ...(once ? { at } : { cron }) };
     if (once && !at) { $(".error", f).textContent = "选一个到点时间"; return; }
     if (sc === "project") {
       const v = f.sched_exec.value;
@@ -4377,8 +4385,11 @@ async function routineToggle(t, reload) {
 
 // 项目页的“定时任务”标签：这个项目的定时，在这里建、开关、现在跑、改、删；点一行到“定时任务”页看详情与执行记录
 async function loadProjectRoutines(st) {
-  const pid = st.pid;
-  try { st.routines = await api(`/api/routines?project_id=${encodeURIComponent(pid)}`); } catch (e) { st.routines = { error: e.message }; }
+  const pid = st.pid, my = (st.routinesSeq = (st.routinesSeq || 0) + 1);  // 先发后到的旧结果不盖掉新的
+  let got;
+  try { got = await api(`/api/routines?project_id=${encodeURIComponent(pid)}`); } catch (e) { got = { error: e.message }; }
+  if (my !== st.routinesSeq) return;
+  st.routines = got;
   // 这个标签里没有要打字的输入框：刚点过的开关还带着焦点也照样重绘
   if (S.assets === st && st.tab === "routines") renderProjectPage(true);
 }

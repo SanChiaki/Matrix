@@ -849,7 +849,8 @@ def cron_match(parsed: tuple[set[int], ...], t: time.struct_time) -> bool:
     """解析过的 cron 在这个时刻（墙上时间）到不到点。"""
     m, h, dom, mon, dow = parsed
     wd = (t.tm_wday + 1) % 7  # struct_time 周一是 0；cron 周日是 0
-    day_ok = (t.tm_mday in dom or wd in dow) if (len(dom) < 31 and len(dow) < 8) else (t.tm_mday in dom and wd in dow)
+    # 日期和星期都限定了（不是每天都包括）时满足一个就到点；星期写成 0-6、1-7 也算“不限”，和 * 一样
+    day_ok = (t.tm_mday in dom or wd in dow) if (len(dom) < 31 and not set(range(7)) <= dow) else (t.tm_mday in dom and wd in dow)
     return t.tm_min in m and t.tm_hour in h and t.tm_mon in mon and day_ok
 
 

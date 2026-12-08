@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import time
 from dataclasses import dataclass, field
@@ -58,6 +59,15 @@ def fingerprint(root: Path, content: bool = True) -> dict[str, Fp]:
             sha = _sha(p) if content and st.st_mtime_ns >= racy else ""
             out[p.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns, sha)
     return out
+
+
+def settle(root: Path) -> None:
+    """刚拷出来的文件把修改时间拨回到 RACY_S 之前：之后拍快照不用为它们算 sha，
+    运行里改过的文件修改时间变成当时，和拨回去的不一样，照样认得出来。不跟随符号链接。"""
+    t = time.time_ns() - (RACY_S + 1) * 1_000_000_000
+    for p in root.rglob("*"):
+        if p.is_file() and not p.is_symlink():
+            os.utime(p, ns=(t, t))
 
 
 def same(a: Fp | None, b: Fp | None, path: Path) -> bool:
