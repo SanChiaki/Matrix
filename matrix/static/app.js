@@ -3887,8 +3887,7 @@ function schedulesHtml() {
       <span class="s">${esc(state)}${last}${x.error ? ` · ${esc(x.error)}` : ""}</span></span>
       <label class="switch"><input type="checkbox" data-sched="${esc(x.id)}" ${x.enabled ? "checked" : ""}> 启用</label>
       ${x.wake ? "" : `<button type="button" class="ghost icon sm" data-sched-edit="${esc(x.id)}" aria-label="修改定时 ${esc(x.title)}" title="修改">${ICON.edit}</button>`}
-      <button type="button" class="ghost icon sm rm" data-sched-del="${esc(x.id)}" aria-label="删除定时 ${esc(x.title)}" title="删除">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 8h8"/></svg></button></li>`;
+      <button type="button" class="icon-btn bad" data-sched-del="${esc(x.id)}" aria-label="删除定时 ${esc(x.title)}" title="删除">${ICON.trash}</button></li>`;
   }).join("") || '<li class="empty">还没有定时</li>';
 }
 
@@ -3993,7 +3992,7 @@ function cronBuilderHtml(cron) {
       <span data-m="list">${list}</span></div>`;
   }).join("");
   return `<div class="cron-builder" data-for="cron">${rows}
-    <p class="muted small">日期和星期都限定了时，满足其中一个就到点。</p></div>`;
+    <p class="muted small">日期和星期都限定了时，满足其中一个就执行。</p></div>`;
 }
 function syncCronBuilder(f) {
   f.querySelectorAll(".cron-row").forEach((row) => {
@@ -4241,15 +4240,16 @@ function routineTo(x) {
   if (x.scope !== "project") return "你";
   return x.recipients_view === "all" ? "全体参与者" : (x.recipients_view || []).map((e) => esc(e === S.me?.email ? "你" : e)).join("、");
 }
-function routineWhere(x) {
+function routineWhere(x, row = false) {  // row：列表行里写成“运行在 … 会话”
   const c = x.conversation || {};
   if (c.missing) return '<span class="warn">推送会话不在了</span>';
+  const s = row ? " 会话" : "";
   if (x.scope !== "project") {
-    const t = c.primary || !x.conversation_id ? "私聊主会话" : `「${esc(c.title)}」`;
-    return c.primary || !x.conversation_id ? `<a href="#dm-${esc(x.agent_id)}">${t}</a>` : `<a href="#${esc(c.id)}">${t}</a>`;
+    const t = c.primary || !x.conversation_id ? (row ? "私聊" : "私聊主会话") : `「${esc(c.title)}」`;
+    return c.primary || !x.conversation_id ? `<a href="#dm-${esc(x.agent_id)}">${t}</a>${s}` : `<a href="#${esc(c.id)}">${t}</a>${s}`;
   }
   const t = c.kind === "project" ? "项目群聊" : `「${esc(c.title)}」`;
-  return c.can_open ? `<a href="#${esc(c.id)}">${t}</a>` : `${t}（只有推送人看得到）`;
+  return c.can_open ? `<a href="#${esc(c.id)}">${t}</a>${s}` : `${t}${s}（只有推送人看得到）`;
 }
 function routineState(x) {
   if (x.enabled) return x.next_run_at ? `下次 ${schedTime(x.next_run_at, viewerTz())}` : "启用";
@@ -4280,15 +4280,14 @@ function routineRowHtml(x, inProject = false) {  // inProject：在项目页里�
       <button type="button" class="routine-main" data-ropen="${esc(x.id)}" aria-label="查看定时 ${esc(x.title)}">
         <span class="n">${x.scope === "project" ? "" : "⏰ "}${esc(x.title)}${inProject ? "" : ` <span class="vis-tag ${x.scope === "project" ? "shared" : ""}">${x.scope === "project" ? esc(x.project_name || "项目") : "个人"}</span>`}${x.wake ? ' <span class="vis-tag">叫醒</span>' : ""}</span>
         <span class="s">${esc(x.when)} · ${routineState(x)}</span>
-        <span class="s">执行：${routineWho(x)} · 推送给 ${routineTo(x)}</span></button>
-      <span class="s routine-where">结果在 ${routineWhere(x)}</span>
+        <span class="s">执行 Agent：${routineWho(x)} · 推送给：${routineTo(x)}</span></button>
+      <span class="s routine-where">${x.conversation?.missing ? "" : "运行在 "}${routineWhere(x, true)}</span>
       <span class="routine-ops">
         ${!x.enabled && !x.wake && ROUTINE_FIX[x.paused_reason] && x.can_manage ? `<button type="button" class="ghost sm" data-redit="${esc(x.id)}">${ROUTINE_FIX[x.paused_reason]}</button>` : ""}
         ${x.can_manage ? `<label class="switch"><input type="checkbox" data-rtoggle="${esc(x.id)}" ${x.enabled ? "checked" : ""}> 启用</label>
         ${x.wake ? "" : `<button type="button" class="ghost sm" data-rrun="${esc(x.id)}">现在跑一次</button>
         <button type="button" class="ghost icon sm" data-redit="${esc(x.id)}" aria-label="修改定时 ${esc(x.title)}" title="修改">${ICON.edit}</button>`}
-        <button type="button" class="ghost icon sm rm" data-rdel="${esc(x.id)}" aria-label="删除定时 ${esc(x.title)}" title="删除">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 8h8"/></svg></button>` : ""}
+        <button type="button" class="icon-btn bad" data-rdel="${esc(x.id)}" aria-label="删除定时 ${esc(x.title)}" title="删除">${ICON.trash}</button>` : ""}
       </span></li>`;
 }
 
@@ -4321,7 +4320,7 @@ async function renderRoutineDetail() {
       <dt>状态</dt><dd>${x.enabled ? "启用" : routineState(x)}${x.error ? ` · ${esc(x.error)}` : ""}${x.failures ? ` · 连续失败 ${x.failures} 次` : ""}</dd>
       <dt>执行</dt><dd>${routineWho(x)}</dd>${exec}
       <dt>推送给</dt><dd>${routineTo(x)}</dd>
-      <dt>结果在</dt><dd>${routineWhere(x)}</dd>
+      <dt>运行在</dt><dd>${routineWhere(x)}</dd>
       <dt>改动</dt><dd>第 ${x.revision} 版</dd></dl>
     <p class="error" role="alert"></p>
     ${x.can_manage ? `<div class="actions">${x.wake ? "" : `<button type="button" data-redit="${esc(x.id)}">修改</button>
@@ -4399,7 +4398,7 @@ function renderProjectRoutinesTab(box, d, st) {
   const body = !st.routines ? '<li class="empty">加载中…</li>' : st.routines.error ? `<li class="empty">${esc(st.routines.error)}</li>`
     : list.length ? list.map((x) => routineRowHtml(x, true)).join("")
     : `<li class="routine-empty"><p>这个项目还没有定时任务</p><div class="actions"><button type="button" class="ghost" data-rex="1">每周一出周报</button></div></li>`;
-  setHtml(box, `<div class="view-head"><div></div><div class="actions"><a class="button ghost" href="#routines-${esc(d.id)}">在“定时任务”页里看</a>
+  setHtml(box, `<div class="view-head routine-head"><div></div><div class="actions"><a class="button ghost" href="#routines">查看我的所有定时任务</a>
       <button type="button" data-rnew>新建定时任务</button></div></div>
     <ul class="routine-list">${body}</ul>`);
   if (box.dataset.bound) return;

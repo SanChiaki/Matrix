@@ -1117,6 +1117,9 @@ dialog.preview.sched-dlg .preview-card { width: auto; overflow-y: auto; }
 .chip { font-size: var(--fs-md); padding: 4px 12px; border-radius: var(--radius-pill); border: 1px solid var(--border);
   background: var(--surface); color: var(--text-2); }
 .chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+/* 筛选按钮悬停只浅浅变色（覆盖全局 button:hover 的主色，不然字看不清） */
+.chip:hover { background: var(--surface-3); color: var(--text); border-color: var(--border-strong); }
+.chip[aria-pressed="true"]:hover { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
 .routine-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .routine-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding: 12px 16px;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
@@ -1128,6 +1131,7 @@ dialog.preview.sched-dlg .preview-card { width: auto; overflow-y: auto; }
 .routine-row .n { font-weight: 500; }
 .routine-row .s { color: var(--muted); font-size: var(--fs-sm); }
 .routine-where { justify-self: end; }
+.routine-head { margin-bottom: 16px; }   /* 项目页标签里：按钮和下面的列表隔开 */
 .routine-ops { display: flex; align-items: center; gap: 8px; justify-self: end; flex-wrap: wrap; }
 .routine-ops .icon svg { width: 14px; height: 14px; }
 .routine-row .warn, #routine-detail .warn { color: var(--human); }
