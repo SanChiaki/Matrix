@@ -3953,14 +3953,20 @@ function formFromCron(cron) {
 }
 // “自己组合”：cron 的五段各一行，每行先选怎么写（文字），再填数字；不让人直接写 * , - / 这些符号
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+// modes：每种写法在这一段里怎么说（下拉里的文字）
 const CRON_FIELDS = [
-  { key: "min", lo: 0, hi: 59, label: "分钟", every: "每分钟", at: ["第", "分"], unit: "分钟", step: "每隔", stepUnit: "分钟" },
-  { key: "hour", lo: 0, hi: 23, label: "小时", every: "每小时", at: ["", "点"], unit: "点", step: "每隔", stepUnit: "小时" },
-  { key: "dom", lo: 1, hi: 31, label: "日期", every: "每天", at: ["", "号"], unit: "号", step: "每隔", stepUnit: "天" },
-  { key: "mon", lo: 1, hi: 12, label: "月份", every: "每个月", at: ["", "月"], unit: "月", step: "每隔", stepUnit: "个月" },
-  { key: "dow", lo: 0, hi: 6, label: "星期", every: "不限星期", names: WEEKDAYS },
+  { key: "min", lo: 0, hi: 59, label: "分钟", at: ["第", "分"], unit: "分", stepUnit: "分钟",
+    modes: { every: "每分钟", at: "只在某一分", range: "从…分到…分", step: "每隔几分钟", rstep: "从…分到…分，每隔几分钟", list: "只在这几分" } },
+  { key: "hour", lo: 0, hi: 23, label: "小时", at: ["", "点"], unit: "点", stepUnit: "小时",
+    modes: { every: "每小时", at: "只在某个点", range: "从…点到…点", step: "每隔几小时", rstep: "从…点到…点，每隔几小时", list: "只在这几个点" } },
+  { key: "dom", lo: 1, hi: 31, label: "日期", at: ["", "号"], unit: "号", stepUnit: "天",
+    modes: { every: "每天", at: "只在某一号", range: "从…号到…号", step: "每隔几天", rstep: "从…号到…号，每隔几天", list: "只在这几号" } },
+  { key: "mon", lo: 1, hi: 12, label: "月份", at: ["", "月"], unit: "月", stepUnit: "个月",
+    modes: { every: "每个月", at: "只在某个月", range: "从…月到…月", step: "每隔几个月", rstep: "从…月到…月，每隔几个月", list: "只在这几个月" } },
+  { key: "dow", lo: 0, hi: 6, label: "星期", names: WEEKDAYS,
+    modes: { every: "不限星期", at: "只在某一天", range: "从周…到周…", list: "只在这几天" } },
 ];
-const CRON_MODES = [["every", "全部"], ["at", "只在"], ["range", "从…到…"], ["step", "每隔几个"], ["rstep", "从…到…每隔几个"], ["list", "只在这几个"]];
+const CRON_MODES = ["every", "at", "range", "step", "rstep", "list"];
 function cronPart(tok, fd) {  // 一段 → {mode, a, b, n, list}
   const v = (x) => { const k = Number(x); return fd.key === "dow" && k === 7 ? 0 : k; };
   let m;
@@ -3984,8 +3990,8 @@ function cronBuilderHtml(cron) {
     : `<input name="${name}" type="number" min="${fd.lo}" max="${fd.hi}" value="${esc(String(val ?? fd.lo))}" aria-label="${aria}">`;
   const rows = CRON_FIELDS.map((fd, i) => {
     const p = parts[i], k = `cron_${fd.key}`, u = fd.unit || "";
-    const modes = CRON_MODES.filter(([m]) => !(fd.key === "dow" && (m === "step" || m === "rstep")))
-      .map(([m, t]) => `<option value="${m}" ${m === p.mode ? "selected" : ""}>${m === "every" ? fd.every : t}</option>`).join("");
+    const modes = CRON_MODES.filter((m) => fd.modes[m])
+      .map((m) => `<option value="${m}" ${m === p.mode ? "selected" : ""}>${fd.modes[m]}</option>`).join("");
     const n = `<input name="${k}_n" type="number" min="1" max="${fd.hi}" value="${esc(String(p.n || 2))}" aria-label="每隔几个">`;
     const list = fd.names
       ? fd.names.map((t, j) => `<label class="cron-day"><input type="checkbox" name="${k}_list" value="${j}" ${(p.list || []).includes(j) ? "checked" : ""}> ${t}</label>`).join("")

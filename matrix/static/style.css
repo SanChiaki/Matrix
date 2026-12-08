@@ -1096,6 +1096,9 @@ dialog.preview.sched-dlg .preview-card { width: auto; overflow-y: auto; }
 .cron-builder[hidden], .cron-row [hidden] { display: none; }
 .cron-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; color: var(--text-2); }
 .cron-row > * { width: auto; flex: 0 1 auto; }
+.cron-row [data-m]:not([hidden]) { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cron-row select { width: auto; }
+.cron-row select[name$=_mode] { flex-shrink: 0; }
 .cron-row .cron-label { width: 3em; color: var(--text); }
 .cron-row input[type=number] { width: 72px; }
 .cron-row .cron-list { width: 160px; }
