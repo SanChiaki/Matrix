@@ -560,6 +560,10 @@ function onEvent(ev) {
   if (ev.seq == null) { if (ev.type === "message.delta") onDelta(ev.data); return; }
   S.seq = ev.seq;  // 事件流按序到达：最后收到的就是续接点（服务重启后序号会从头计）
   const d = ev.data;
+  if (ev.type === "device.connected" || ev.type === "device.disconnected") {
+    // 设备上线会重新报告 harness 与 dsh 工作区：刷新设备列表，Agent 表单里的选项跟着更新（不重画表单）
+    api("/api/devices").then((list) => { S.devices = list; if (S.view === "agents") S.syncWorkspace?.(); }).catch(() => {});
+  }
   if (ev.type === "task.created" || ev.type === "task.updated") {
     if (d.task.status === "running" || d.task.status === "in_review") S.running.set(d.task.id, d.task);
     else S.running.delete(d.task.id);
@@ -1093,6 +1097,7 @@ function renderAgentEditor(force = false) {
         </div>
         <div class="field" id="af-ws-box" hidden><label for="af-ws">dsh 工作区</label>
           <select id="af-ws" name="workspace"></select>
+          <p class="hint warn" id="af-ws-why"></p>
           <p class="hint">关联一个你在 dsh 里添加的工作区，它就在那个工作区的目录里跑，改的就是你在 dsh 里打开它看到的文件；Matrix 发给它的资料放在目录里的 <code>.matrix/</code> 下。同一个工作区里一次只跑一轮，其余排队。不关联时每个对话各用一个 Matrix 的工作目录。</p>
         </div>
       </fieldset>
@@ -1147,13 +1152,28 @@ function renderAgentEditor(force = false) {
     const h = harness || d?.harnesses?.[0];
     const box = $("#af-ws-box");
     if (!d || h !== "dsh") { box.hidden = true; f.workspace.innerHTML = ""; return; }
-    const list = d.workspaces?.dsh || [];
-    const cur = dev === x.device_runtime ? x.workspace : null;
+    const reported = d.workspaces?.dsh;  // undefined：连接器没报（旧版本或还没连上）；[]：本机 dsh 里没有工作区
+    const list = reported || [];
+    const picked = f.workspace.dataset.device === dev ? f.workspace.value : undefined;  // 设备列表刷新时保留已选的
+    const cur = picked !== undefined ? picked || null : dev === x.device_runtime ? x.workspace : null;
     const known = list.some((w) => w.id === cur);
     f.workspace.innerHTML = `<option value="">不关联（Matrix 自己的工作目录）</option>`
       + list.map((w) => `<option value="${esc(w.id)}" ${w.id === cur ? "selected" : ""} title="${esc(w.path)}">${esc(w.title)} · ${esc(w.path)}</option>`).join("")
       + (cur && !known ? `<option value="${esc(cur)}" selected>${esc(cur)}（设备上没报告这个工作区）</option>` : "");
+    f.workspace.dataset.device = dev;
+    $("#af-ws-why").textContent = reported === undefined
+      ? (d.online ? "这台设备没有报告 dsh 工作区：它的 matrix-connect 版本太旧，升级后重启连接器。"
+        : "这台设备还没连上（或离线）：连接器连上后会报告本机 dsh 的工作区，这里随之更新。")
+      : !list.length ? "本机 dsh 里还没有工作区：先在 dsh 里添加一个，再重启连接器。" : "";
     box.hidden = false;
+  };
+  S.syncWorkspace = () => {  // 设备列表刷新后：重画“运行在”的选项（保留所选），再更新工作区
+    const sel = f.device_runtime, v = sel.value;
+    sel.innerHTML = `<option value="">云端</option>${placementOptions(x)}`;
+    if ([...sel.options].some((o) => o.value === v)) sel.value = v;
+    else if (v) sel.value = [...sel.options].find((o) => o.value.split("|")[0] === v.split("|")[0])?.value ?? v;
+    syncModelFields();
+    syncWorkspace();
   };
   f.device_runtime.addEventListener("change", syncWorkspace);
   syncWorkspace();
