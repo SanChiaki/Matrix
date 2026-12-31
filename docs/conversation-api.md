@@ -528,7 +528,7 @@ sequenceDiagram
 ```
 
 - 有 Agent 在跑或还有进行中的委托时不能归档（409）。
-- 只能删除已归档的会话；恢复用 `PATCH {archived: false}`。
+- 空闲的项目会话和另开的私聊可直接删除，归档可选；恢复用 `PATCH {archived: false}`。
 - 另开的私聊会话（5.13）也这样归档、删除；私聊主会话和群聊不能归档、删除，只能清空聊天记录。
 
 ### 4.10 和 Agent 私聊，另开会话
@@ -720,7 +720,7 @@ curl $MATRIX/api/conversations/conv-fdfe42ba $AUTH
 
 ### 5.5 `DELETE /api/conversations/{conv_id}`：删除会话
 
-**权限**：会话主人；只能删**已归档**的。
+**权限**：会话主人；可直接删除空闲的项目会话、另开的私聊会话。
 
 **请求体**：无。
 
@@ -735,7 +735,8 @@ curl -X DELETE $MATRIX/api/conversations/conv-fdfe42ba $AUTH
 
 | 状态码 | `detail` | 情况 |
 |---|---|---|
-| 409 | `群聊随项目存在、私聊主会话随 Agent 存在，不能删除；可以清空聊天记录（另开的会话先归档再删）` | 会话还没归档（先 `PATCH {archived: true}`） |
+| 409 | `主会话、在用的群聊和定时会话不能删除` | 对话类型不允许删除 |
+| 409 | `会话进行中或还有进行中的委托，不能删除` | 等待空闲后再试 |
 
 ### 5.6 `POST /api/conversations/{conv_id}/messages`：发消息
 

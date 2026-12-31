@@ -90,8 +90,6 @@ def test_rename_archive_delete_only_extra_sessions(tmp_path: Path):
         net.update_session(s.id, agent="B", actor=alice)
     with pytest.raises(NetworkError, match="主会话随 Agent 存在"):
         net.update_session(main.id, archived=True, actor=alice)
-    with pytest.raises(NetworkError, match="不能删除"):
-        net.delete_conversation(s.id, actor=alice)
     net.update_session(s.id, archived=True, actor=alice)
     net.update_session(s.id, archived=False, actor=alice)
     assert not s.archived
@@ -142,6 +140,43 @@ def test_http_new_session(tmp_path: Path):
     assert c.patch(f"/api/sessions/{main['id']}", json={"archived": True}).status_code == 409
     other = client(net, "bob@x.io")
     assert other.post("/api/conversations", json={"agent_id": a.id, "new": True}).status_code == 404
+
+
+def test_delete_live_session(tmp_path: Path):
+    net, alice, bob, a = _net(tmp_path)
+    c, other = client(net, "alice@x.io"), client(net, "bob@x.io")
+    main = net.direct_chat(a.id, actor=alice)
+    child = net.direct_chat(a.id, actor=alice, new=True)
+    url = f"/api/conversations/{child.id}"
+    assert other.delete(url).status_code == 404
+    for status in ("thinking", "waiting"):
+        child.status = status
+        assert c.delete(url).status_code == 409
+        assert not child.archived
+    child.status = "idle"
+    assert c.delete(url).status_code == 200
+    assert c.delete(url).status_code == c.get(url).status_code == 404
+    for archived in (False, True):
+        main.archived = archived
+        assert c.delete(f"/api/conversations/{main.id}").status_code == 409
+    assert main.id in net.store.conversations
+
+
+def test_failed_delete_preserves_session(tmp_path: Path, monkeypatch):
+    net, alice, bob, a = _net(tmp_path)
+    child = net.direct_chat(a.id, actor=alice, new=True)
+    attachment = tmp_path / "attachments" / child.id / "sample"
+    attachment.parent.mkdir(parents=True, exist_ok=True)
+    attachment.write_bytes(b"test")
+
+    def fail():
+        raise OSError("disk full")
+
+    monkeypatch.setattr(net.store, "save", fail)
+    with pytest.raises(OSError, match="disk full"):
+        net.delete_conversation(child.id, actor=alice)
+    assert net.visible_conv(child.id, alice) is child
+    assert attachment.read_bytes() == b"test"
 
 
 def test_private_dir_is_the_shared_memory(tmp_path: Path):

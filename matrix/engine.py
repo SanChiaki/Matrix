@@ -6609,22 +6609,34 @@ class Network:
         return s is not None and s.conversation_id == conv.id and not conv.archived and self._can_manage_routine(s, actor)
 
     def delete_conversation(self, conv_id: str, actor: str | None = None) -> None:
-        """只能删除已归档的对话；群聊随项目存在，私聊随 Agent 存在，要清掉记录用 clear_conversation。"""
+        """另开的会话可直接删除。保留旧群聊、定时会话归档后的清理入口。"""
         with self._lock:
             conv = self.visible_conv(conv_id, actor)
-            if not conv.archived:
-                raise NetworkError("群聊随项目存在、私聊主会话随 Agent 存在，不能删除；可以清空聊天记录（另开的会话先归档再删）")
+            if conv.primary or (conv.kind not in ("dm", "session") and not conv.archived):
+                raise NetworkError("主会话、在用的群聊和定时会话不能删除")
+            if conv.kind in ("dm", "session") and actor is not None:
+                self._check(conv.owner_id == actor, f"conversation {conv_id}")
+            if conv.status != "idle" or self._conv_status(conv) != "idle":
+                raise NetworkError("会话进行中或还有进行中的委托，不能删除")
+            # 先持久化删除，再清理文件和运行缓存。保存失败时还原会话与附件引用。
             del self.store.conversations[conv_id]
+            refs = self.store.attachment_refs.pop(conv_id, None)
+            try:
+                self.store.save()
+            except Exception:
+                self.store.conversations[conv_id] = conv
+                if refs is not None:
+                    self.store.attachment_refs[conv_id] = refs
+                raise
             self._status_log.pop(conv_id, None)
             self._conv_pushed.pop(conv_id, None)
             self._conv_keys.pop(conv_id, None)
             self._prune_attachments(conv_id)
-            self.store.save()
             self._forget_platform_uploads(conv)
             dirs = self._conversation_dirs(conv)
         for d in dirs:  # 锁外删：目录可能很大
             shutil.rmtree(d, ignore_errors=True)
-        self.bus.emit("conversation.deleted", conversation_id=conv_id, reply_to=[])  # 只有归档、空闲的对话能删：没有在处理的消息
+        self.bus.emit("conversation.deleted", conversation_id=conv_id, reply_to=[])  # 只有空闲的对话能删：没有在处理的消息
 
     def _conversation_dirs(self, conv: Conversation) -> list[Path]:
         """调用方持有锁。删掉一个对话时一起删的本机目录：席位工作目录（`conversations/<id>/`，旧数据的席位目录也算，

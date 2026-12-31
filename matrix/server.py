@@ -1987,7 +1987,7 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
 
     @app.delete("/api/conversations/{conv_id}")
     def delete_conversation(conv_id: str, user: Me) -> dict:
-        network.delete_conversation(conv_id, actor=user.id)  # 只能删除已归档的对话
+        network.delete_conversation(conv_id, actor=user.id)
         return {"ok": True}
 
     @app.post("/api/conversations/{conv_id}/clear")

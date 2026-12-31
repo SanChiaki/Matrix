@@ -280,6 +280,7 @@ function route() {
       .catch((err) => { if (still()) { alert(err.message); location.replace("#network"); } });
     return;
   }
+  if (deletedConvs.has(hash)) { location.replace("#" + deletedConvs.get(hash)); return; }
   if (hash.startsWith("conv-")) {
     // 先定下 convId 再切视图：hashchange 事件可能晚于哈希变化抵达，
     // 若让 show() 在这里改 URL，会与后续事件撞车并回退到别的视图。
@@ -329,7 +330,9 @@ function show(view) {
 }
 
 async function reload() {
-  S.snap = await api("/api/network");
+  const snap = await api("/api/network");
+  snap.conversations = snap.conversations.filter((c) => !deletedConvs.has(c.id));
+  S.snap = snap;
   if (S.me && !agent(S.me.assistant_id)) S.me = await api("/api/me");  // 第一个 Agent 创建 / 助理被删后服务端会重新指定
   if (S.convId) await loadConv(S.convId);
   render();
@@ -560,6 +563,7 @@ function onEvent(ev) {
   if (ev.seq == null) { if (ev.type === "message.delta") onDelta(ev.data); return; }
   S.seq = ev.seq;  // 事件流按序到达：最后收到的就是续接点（服务重启后序号会从头计）
   const d = ev.data;
+  if (ev.type === "conversation.deleted") forgetConversation(d.conversation_id);
   if (ev.type === "device.connected" || ev.type === "device.disconnected") {
     // 设备上线会重新报告 harness 与 dsh 工作区：刷新设备列表，Agent 表单里的选项跟着更新（不重画表单）
     api("/api/devices").then((list) => { S.devices = list; if (S.view === "agents") S.syncWorkspace?.(); }).catch(() => {});
@@ -3284,6 +3288,43 @@ function renderProjectGuest(box, g) {
 
 // ================= 对话 =================
 
+// 记住本页已删除的 id，防止迟到的网络快照或浏览器后退重新打开它。
+const deletedConvs = new Map(), deletingConvs = new Set();
+function forgetConversation(id) {
+  const c = convOf(id);
+  if (!c || deletedConvs.has(id)) return;
+  const parent = S.snap.conversations.find((x) => !x.archived && (c.kind === "dm"
+    ? x.kind === "dm" && x.primary && x.agent_id === c.agent_id
+    : x.kind === "project" && x.project_id === c.project_id && x.id !== id));
+  const target = parent?.id || "network";
+  deletedConvs.set(id, target);
+  S.snap.conversations = S.snap.conversations.filter((x) => x.id !== id);
+  if (S.lastConv?.[c.project_id] === id) delete S.lastConv[c.project_id];
+  if (S.convId === id && location.hash === "#" + id) {
+    history.replaceState(null, "", "#" + target);
+    route();
+  } else {
+    renderConvList();
+    if (c.kind === "session" && S.conv?.project_id === c.project_id && chatShown()) renderThread();
+  }
+}
+
+async function deleteConversation(c) {
+  if (!c || c.primary || deletingConvs.has(c.id) || deletedConvs.has(c.id)) return;
+  if (!confirm(`删除会话「${c.title}」？聊天记录和服务器上的会话工作目录将一并删除，无法恢复。`)) return;
+  deletingConvs.add(c.id);
+  try {
+    await api(`/api/conversations/${c.id}`, { method: "DELETE" });
+    forgetConversation(c.id);
+  } catch (err) {
+    if (err.status === 404) forgetConversation(c.id);
+    else if (!deletedConvs.has(c.id)) alert(err.message);
+  } finally {
+    deletingConvs.delete(c.id);
+    await reload().catch((err) => alert(err.message));
+  }
+}
+
 function renderConvList() {
   // 参照 Raft 的侧栏：群聊（每个项目一个）和私聊（每个可私聊的 Agent 一个），点进去就能聊。
   const convs = S.snap.conversations;
@@ -3295,9 +3336,11 @@ function renderConvList() {
     : unread(c) && !opened(c) ? '<span class="dot-live unread" title="定时任务有新结果"></span>' : "";
   // 每个对话只占一行：名字 + 状态点 / 待审核（不再显示最后一条消息，省出垂直空间）
   // extra：名字后面的附加信息（折叠后的会话数）；after：链接后的折叠开关或子会话列表
+  const remove = (c) => c && !c.primary && (c.kind === "dm" || c.kind === "session")
+    ? `<button type="button" class="conv-delete" data-delete-conv="${esc(c.id)}" aria-label="删除会话 ${esc(c.title)}" title="删除会话">×</button>` : "";
   const item = (href, sel, icon, name, c, cls = "", extra = "", after = "") => `<li class="${sel ? "selected" : ""} ${cls}"><a href="#${esc(href)}" title="${esc(name)}"${sel ? ' aria-current="page"' : ""}>
       ${icon}<span class="c-body"><span class="t"><span class="n">${esc(name)}</span>${dot(c)}
-        ${c && pending.has(c.id) ? '<span class="pill pending" title="有待审核的 Agent 提议">待审核</span>' : ""}${extra}</span></span></a>${after}</li>`;
+        ${c && pending.has(c.id) ? '<span class="pill pending" title="有待审核的 Agent 提议">待审核</span>' : ""}${extra}</span></span></a>${after}${remove(c)}</li>`;
   const opened = (c) => chatShown() && S.convId === c?.id;
 
   const home = homeConv();
@@ -3359,6 +3402,13 @@ const homeConv = () => S.snap?.conversations.find((c) => c.kind === "dm" && c.pr
 // 定时任务的结果未读：推送会话最近一次有结果（result_at）晚于我在这台设备上最后一次打开它（记在本机）
 S.seenAt = (() => { try { return JSON.parse(localStorage.getItem("conv-seen") || "{}"); } catch { return {}; } })();
 const unread = (c) => !!c?.result_at && c.result_at > (S.seenAt[c.id] || 0);
+for (const list of ["#project-chat-list", "#dm-list", "#archived-list"]) {
+  $(list).addEventListener("click", (e) => {
+    const button = e.target.closest("[data-delete-conv]");
+    if (button) deleteConversation(convOf(button.dataset.deleteConv));
+  });
+}
+
 function markSeen(c) {
   if (!unread(c)) return;
   S.seenAt[c.id] = c.result_at;
@@ -3840,11 +3890,12 @@ function renderThread() {
   const dmNew = '<button type="button" class="ghost" id="dm-new" title="和它另开一个会话：记录、工作目录分开，长期记忆共用">新会话</button>';
   const actions = dm && !c.primary ? (c.archived
       ? '<button type="button" class="ghost" id="sess-restore">恢复</button><button type="button" class="danger" id="conv-del">删除</button>'
-      : `${dmNew}<button type="button" class="ghost" id="sess-rename">改名</button><button type="button" class="ghost" id="sess-archive">归档</button>`)
+      : `${dmNew}<button type="button" class="ghost" id="sess-rename">改名</button><button type="button" class="ghost" id="sess-archive">归档</button><button type="button" class="danger" id="conv-del">删除</button>`)
     : dm && !c.archived ? `${dmNew}<button type="button" class="ghost" id="conv-clear" title="清空聊天记录，从新的会话开始">清空记录</button>`
     : sess ? (c.archived
       ? `${g ? '<button type="button" class="ghost" id="sess-restore">恢复</button>' : ""}<button type="button" class="danger" id="conv-del">删除</button>`
-      : '<button type="button" class="ghost" id="sess-rename">改名</button><button type="button" class="ghost" id="sess-archive">归档</button>')
+      : '<button type="button" class="ghost" id="sess-rename">改名</button><button type="button" class="ghost" id="sess-archive">归档</button><button type="button" class="danger" id="conv-del">删除</button>')
+    : c.archived && c.primary ? ""
     : c.archived ? '<button type="button" class="danger" id="conv-del">删除</button>'
     : c.kind === "routine" ? (c.can_clear ? '<button type="button" class="ghost" id="conv-clear" title="清空这个定时会话的记录（推送人共用），执行者从新的会话开始">清空记录</button>' : "")
     : c.kind === "project" && g ? `<button type="button" class="ghost" id="sess-new" title="在这个项目里单独聊，不打扰群聊；只有你看得到">新会话</button>${c.is_host === false ? ""
@@ -3875,11 +3926,7 @@ function renderThread() {
     $("#thread-head").innerHTML = head + stale + sideBtn + actions;
   }
   $("#side-open")?.addEventListener("click", () => sideTab(S.sideTab === "task" || !S.sideTab ? "members" : S.sideTab));
-  $("#conv-del")?.addEventListener("click", async () => {
-    if (!confirm("删除这个已归档的对话？")) return;
-    try { await api(`/api/conversations/${c.id}`, { method: "DELETE" }); S.convId = null; S.conv = null; location.hash = "network"; await reload(); }
-    catch (err) { alert(err.message); }
-  });
+  $("#conv-del")?.addEventListener("click", () => deleteConversation(c));
   $("#sess-new")?.addEventListener("click", async () => {
     try {  // 不需要助理（不变量 18）：它在项目里时没 @ 的消息交给它，否则 @ 谁谁接
       const r = await api(`/api/projects/${g.id}/sessions`, { method: "POST", body: {} });

@@ -289,7 +289,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AS_USER $J -d '{"archived": tr
 |---|---|---|---|---|
 | “给你用的服务”列表 | `GET /api/services` | 我参与的项目 | `GET /api/network` 的项目列表 | 无 |
 | 开服务会话 | `POST /api/services/{service_id}/sessions` | 开项目会话 | `POST /api/projects/{project_id}/sessions` | 会话里能 @ 项目里的任何 Agent，没 @ 时交给默认 Agent |
-| 读服务会话、结束 | 普通的会话接口 | 读项目会话、归档 | `GET /api/conversations/{conv_id}`、`PATCH /api/sessions/{conv_id}` `{archived: true}` | 无 |
+| 读服务会话、结束 | 普通的会话接口 | 读项目会话、归档或直接删除空闲会话 | `GET /api/conversations/{conv_id}`、`PATCH /api/sessions/{conv_id}` `{archived: true}`、`DELETE /api/conversations/{conv_id}` | 无 |
 
 ### 服务的字段对照
 

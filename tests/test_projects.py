@@ -334,6 +334,11 @@ def test_sessions_api(tmp_path: Path):
     assert ca.put("/api/me/assistant", json={"agent_id": b.id}).status_code == 404
     assert ca.put("/api/me/assistant", json={"agent_id": a2.id}).json()["assistant_id"] == a2.id
     assert ca.get("/api/me").json()["assistant_id"] == a2.id
+    url = f"/api/conversations/{s['id']}"
+    assert cb.delete(url).status_code == 404
+    assert ca.delete(url).status_code == 200
+    assert ca.get(f"/api/projects/{g.id}/sessions").json() == []
+    assert g.id in net.store.projects
 
 
 def test_project_default_agent(tmp_path: Path):
